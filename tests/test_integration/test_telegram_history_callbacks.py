@@ -547,3 +547,34 @@ async def test_retry_confirmation_replay_cannot_redrive_a_failed_attempt(flow):
     await flow.press(yes, dialog)
     assert len(flow.prompts) == 2
     assert "no longer available" in flow.api.send_message.await_args.kwargs["text"]
+
+
+async def test_stale_retry_removes_streamed_preview(flow):
+    flow.fail_generation = True
+    await flow.ask("Original question.")
+    original = (await rows())[0]
+    retry, error = flow.last_dialog(301)
+    await flow.press(retry, error)
+    yes, dialog = flow.last_dialog(401)
+    preview_ids = []
+
+    async def send(**kwargs):
+        message_id = next(flow.ids)
+        if kwargs["text"].endswith("▍"):
+            preview_ids.append(message_id)
+            await add_row("user", "A newer question.")
+        return SimpleNamespace(message_id=message_id)
+
+    flow.fail_generation = False
+    flow.api.send_message.side_effect = send
+    await flow.press(yes, dialog)
+
+    assert len(preview_ids) == 1
+    deleted = [call.kwargs["message_id"] for call in flow.api.delete_message.await_args_list]
+    assert deleted.count(preview_ids[0]) == 1
+    history = await rows()
+    assert [(row.role, row.content) for row in history] == [
+        ("user", original.content),
+        ("user", "A newer question."),
+    ]
+    assert "no longer available" in flow.api.send_message.await_args.kwargs["text"]
