@@ -3,10 +3,10 @@
 ## Setup
 
 ```bash
-pip install -e ".[dev]"
+make install-dev
 ```
 
-This also installs the git pre-commit hook automatically.
+This installs the development dependencies and the Git pre-commit hook.
 
 ## Project Structure
 
