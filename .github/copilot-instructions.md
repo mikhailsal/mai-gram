@@ -2,7 +2,7 @@
 
 ## Build And Test
 
-- Use the documented Make targets instead of ad hoc commands when possible: `make install-dev`, `make test`, `make test-cov`, `make check`, and `make precommit`.
+- Run `make precommit` and focused `pytest -n0` tests locally. Use GitHub Actions for `make check`, full suites, coverage, and live provider tests. See `docs/DEVELOPMENT.md`.
 - After changing user-visible behavior, verify it through the console CLI with `mai-chat`, because it runs the same `BotHandler` pipeline as Telegram. See `docs/DEBUGGING.md`.
 - Use isolated test chat IDs with the prefixes `test-`, `func-`, `manual-`, or `demo-`. Never use raw numeric chat IDs in tests or manual verification.
 - Remember that CLI setup state is in-memory: `--start` and any `--cb` model/prompt callbacks must happen in the same `mai-chat` invocation.

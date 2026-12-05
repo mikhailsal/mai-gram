@@ -36,7 +36,7 @@
 | **Per-prompt configuration** | Each system prompt template controls which tools are available, whether reasoning is visible, and how timestamps are displayed. |
 | **Self-hosted & private** | All data stays on your machine. No cloud dependencies beyond the LLM API itself. |
 | **Structured output** | Response template plugins (XML, JSON, markdown) constrain LLM output into validated structured formats — reasoning is preserved across turns instead of being silently truncated. |
-| **High-quality codebase** | 717 tests across 4 tiers (unit → integration → functional → live), 92%+ coverage enforced on every commit, mypy strict, ruff, code-size audit, Docker, full CLI. |
+| **High-quality codebase** | Four test tiers, 92%+ coverage and strict mypy in CI, plus quick Ruff and code size checks before local commits. |
 
 ## Quick Start
 
@@ -274,9 +274,8 @@ See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for the full architecture and [do
 
 ```bash
 make install-dev    # Install with dev dependencies + git hooks
-make test           # Run all tests
-make check          # Lint + format + typecheck + size audit
-make precommit      # Full pre-commit quality gate
+make precommit      # Run the quick local checks
+pytest -n0 path/to/test_file.py  # Run focused tests while developing
 ```
 
 Run `make help` to see all available targets (run, chat CLI, docker, quality gates).
@@ -294,17 +293,16 @@ The test suite is organized into four tiers, ordered from fastest to slowest:
 
 The black-box functional tier deserves special mention: tests spawn `mai-chat` as an isolated subprocess and exercise the full stack through its CLI surface — no mocking of internals. This catches integration issues that unit tests miss and documents expected CLI behavior as executable specs.
 
-Parallel execution via `pytest-xdist` with work-stealing runs unit and functional tiers concurrently (~55s vs ~170s serial). Integration tests run serially in a separate step to avoid global-state conflicts.
+In GitHub Actions, unit and offline functional tests run with two `pytest-xdist` workers. Integration tests and live provider tests run serially.
 
-The pre-commit hook runs all four tiers in order — fast failures are caught before expensive live API calls.
+The local pre-commit hook runs lint, formatting, and code size checks. GitHub Actions runs strict type checking, the full offline suite with coverage, and live provider tests on trusted branches. See [CI and local checks](docs/DEVELOPMENT.md#ci-and-local-checks) for setup.
 
 ### Code Quality Standards
 
 - **Ruff** — linting and formatting with an extensive rule set (`E, F, I, N, W, UP, B, A, SIM, TCH, C4, PTH, DTZ, S` and more)
 - **mypy strict** — full strict type checking, no implicit `Any`, no untyped defs
 - **Code-size audit** — automated check enforces a 500-line file and 60-line function limit to keep refactoring pressure visible
-- **92%+ coverage** — enforced by `pyproject.toml` as the single source of truth, checked on every commit
-- **Pre-commit hooks** — run the full quality gate automatically, including live functional tests when `OPENROUTER_API_KEY` is available
+- **92%+ coverage** — configured in `pyproject.toml` and enforced in CI
 
 See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for setup, project structure, and the full testing guide.
 
