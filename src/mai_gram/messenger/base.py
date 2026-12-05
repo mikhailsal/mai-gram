@@ -26,6 +26,7 @@ class MessageType(str, Enum):
     PHOTO = "photo"
     VOICE = "voice"
     DOCUMENT = "document"
+    UNSUPPORTED = "unsupported"
     OTHER = "other"
 
 
@@ -71,6 +72,8 @@ class IncomingMessage:
         attached to the message. Populated when ``message_type`` is PHOTO.
     raw:
         The original platform-specific message object for advanced use cases.
+    quoted_text:
+        The excerpt quoted in this message, separate from its own text.
     """
 
     platform: str
@@ -90,6 +93,7 @@ class IncomingMessage:
     document_file_size: int | None = None
     photo_file_id: str | None = None
     raw: Any = field(default=None, repr=False, compare=False)
+    quoted_text: str = ""
 
 
 @dataclass(slots=True)

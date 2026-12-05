@@ -133,15 +133,17 @@ async def check_inbound(
     )
     for update in updates:
         await app.process_update(update)
-    assert [item.message_id for item in received] == ["2", "3", "4", "5", "cut", "8"]
+    assert [item.message_id for item in received] == ["1", "2", "3", "4", "5", "cut", "8"]
     assert [item.text for item in received if item.message_id != "cut"] == [
+        "| Value |\n| 42 |",
         "What does this value mean?",
         "What do you mean?",
         "Photo caption",
         "/start",
         "Plain text",
     ]
-    assert received[2].photo_file_id == "photo" and received[3].command == "start"
+    assert received[1].quoted_text == "42" and received[2].quoted_text == "Plain"
+    assert received[3].photo_file_id == "photo" and received[4].command == "start"
     assert updates[0].message.text is None and updates[0].message.caption is None
     assert updates[0].message.api_kwargs["rich_message"] == RICH
     assert updates[1].message.quote.api_kwargs["rich_texts"] == [CELL]
@@ -153,12 +155,10 @@ async def check_inbound(
     app.add_handler(TypeHandler(Update, inspect_stop), group=1)
     await app.process_update(updates[5])
     assert stops == [STOP]
-    source = messenger.get_callback_source_message(received[4])
+    source = messenger.get_callback_source_message(received[5])
     assert source is not None and source.message_id == "42" and source.text == ""
     assert updates[6].callback_query.message.reply_markup.to_dict() == KEYBOARD
-    print(
-        "Inbound: text, command, photo and callback dispatched. Raw rich fields and stop checked."
-    )
+    print("Inbound: rich and plain content, quotes, command, photo, callback and raw stop checked.")
 
 
 def mock_transport(calls: list[tuple[str, dict[str, str]]]) -> httpx.MockTransport:
