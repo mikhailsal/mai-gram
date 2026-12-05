@@ -2,7 +2,7 @@
 
 Audited on 2026-11-22. The latest published `python-telegram-bot` (PTB) was **22.8**, which reports Bot API **10.0**. Telegram added rich messages and rich drafts in Bot API 10.1, the draft stop controls and update in 10.3, and selected quotes from rich messages in 10.4. [PyPI release](https://pypi.org/project/python-telegram-bot/22.8/) · [PTB releases](https://github.com/python-telegram-bot/python-telegram-bot/releases/tag/v22.8) · [Telegram Bot API changelog](https://core.telegram.org/bots/api-changelog)
 
-Keep `python-telegram-bot>=21.0`. The existing delivery path uses ordinary sends and edits. PTB 21.0 passed the focused Telegram adapter and startup tests, and raising the floor to 22.8 would still leave the rich and stop features without native SDK support. The audit uses raw requests only in the offline probe. Keep each new capability disabled until its checks below pass.
+Keep `python-telegram-bot>=21.0`. TG-3 reads rich input from Telegram update fields that PTB preserves in `api_kwargs`. The delivery path uses ordinary sends and edits. PTB 21.0 passed the focused Telegram adapter and startup tests. The offline probe exercises raw requests for rich delivery and stopping a draft.
 
 ## Tested environments
 
@@ -14,10 +14,10 @@ Keep `python-telegram-bot>=21.0`. The existing delivery path uses ordinary sends
 
 ## Capability results
 
-| Capability | Released SDK and offline result | Blocker to enabling it |
+| Capability | Released SDK and offline result | Project status |
 | --- | --- | --- |
-| **TG-3 · Rich inbound message** | PTB 22.8 has no `RichMessage` or typed `Message.rich_message`. A private-chat table with no text or caption was preserved as a nested dictionary under `Message.api_kwargs["rich_message"]`. The project's handler registration produced zero callbacks for that message. | Rich dispatch and conversion into a model-readable turn need verification through prompt construction, including unsupported blocks and table row boundaries. [RichMessage](https://core.telegram.org/bots/api#richmessage) |
-| **TG-3 · Selected quotes** | PTB 21.0 exposes `TextQuote`. In 22.8 a plain selected quote decoded to `message.quote.text`. The rich table-cell selection decoded with empty `quote.text` and the cell available under `quote.api_kwargs["rich_texts"]`. Both questions reached the adapter once with the question alone in `IncomingMessage.text`. The command, plain text and captioned photo each dispatched once. | Carry the plain or rich selection separately from the question through prompt construction, then verify the selection from a Telegram client. [TextQuote](https://core.telegram.org/bots/api#textquote) |
+| **TG-3 · Rich inbound message** | PTB 22.8 has no `RichMessage` or typed `Message.rich_message`. A private-chat table with no text or caption is preserved as a nested dictionary under `Message.api_kwargs["rich_message"]`. [RichMessage](https://core.telegram.org/bots/api#richmessage) | The adapter dispatches this message through the conversation handler. Offline integration tests verify table rows and merged-cell spans in the model prompt, and feedback for unsupported content. |
+| **TG-3 · Selected quotes** | PTB 21.0 exposes `TextQuote`. Plain selected quotes decode to `message.quote.text`. A rich table-cell selection can have empty `quote.text` with the cell under `quote.api_kwargs["rich_texts"]`. [TextQuote](https://core.telegram.org/bots/api#textquote) | The adapter carries the selection separately from the question. Prompt construction includes both in one user turn. Offline integration tests cover PTB 21.0 and 22.8. A selection from a live Telegram client remains unverified. |
 | **TG-4 · Plain draft baseline** | PTB added `Bot.send_message_draft` in 22.6. In 22.8 the typed method serialized a private-chat preview with a nonzero draft ID and decoded `true` from the mock. The method also passed raw stop options via `api_kwargs`. | Production uses the existing send/edit path. Plain draft support by itself leaves the rich-draft and stop checks open. [PTB draft method](https://docs.python-telegram-bot.org/en/stable/telegram.bot.html#telegram.Bot.send_message_draft) · [Telegram draft method](https://core.telegram.org/bots/api#sendmessagedraft) |
 | **TG-4 · Rich draft** | PTB 22.8 lacks `Bot.send_rich_message_draft`. Its public `Bot.do_api_request` serialized two `sendRichMessageDraft` requests with the same nonzero draft ID, a thread ID and a Markdown table inside `rich_message`. One request included the stop options. Both mock responses decoded as `true`. | Confirm acceptance and rendering in a private chat, preview visibility during incremental generation, and fallback behavior when a draft is rejected. [sendRichMessageDraft](https://core.telegram.org/bots/api#sendrichmessagedraft) |
 | **TG-4 · Publish and edit rich replies** | PTB 22.8 lacks `Bot.send_rich_message` and a typed `rich_message` parameter on `Bot.edit_message_text`. Raw `sendRichMessage` and `editMessageText` requests serialized Markdown and an inline keyboard with the expected IDs. Their mock responses decoded to `Message` objects with the returned ID and raw rich content. PTB emitted a warning recommending its typed edit method, whose signature requires `text`. The rich-only callback reached the app with its keyboard, but the existing restoration returned an empty body. Ordinary send and edit succeeded through the adapter. | Verify that cut, cancel and regen preserve content and controls on a published rich message. Verify one permanent reply and its recorded ID, including after ambiguous final-send timeouts. [sendRichMessage](https://core.telegram.org/bots/api#sendrichmessage) · [editMessageText](https://core.telegram.org/bots/api#editmessagetext) |
@@ -37,7 +37,7 @@ Keep `python-telegram-bot>=21.0`. The existing delivery path uses ordinary sends
 
 ## Reproduce the offline audit
 
-Run the probe at the audited PTB version. Its assertions describe the 22.8 baseline and should be revisited when auditing a later release.
+Run the probe at the audited PTB version. It checks the 22.8 SDK surface and the current adapter behavior. Run the [inbound integration tests](../tests/test_integration/test_telegram_rich_inbound.py) to verify prompt construction and stored user turns.
 
 ```sh
 uv venv --python 3.12 .venv

@@ -58,6 +58,9 @@ class ConversationService:
 
             await self._messenger.send_typing_indicator(message.chat_id)
             user_text = message.text or ("What's in this image?" if image_urls else "")
+            if message.quoted_text:
+                quote = "\n".join(f"> {line}" for line in message.quoted_text.splitlines())
+                user_text = f"Quoted message:\n{quote}\n\n{user_text}"
             request = await self._turn_builder.save_user_message_and_build_request(
                 session,
                 chat=chat,
