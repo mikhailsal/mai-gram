@@ -29,6 +29,8 @@ def prepare_draft_markdown(markdown: str) -> str:
     fence_indent = ""
     lines: list[str] = []
     for line in markdown.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        if fence and fence_indent and line.strip() and not line.startswith(fence_indent):
+            fence = ""
         marker = _CODE_FENCE.fullmatch(line)
         if marker is not None:
             indent, run, tail = marker.groups()

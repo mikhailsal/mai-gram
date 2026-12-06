@@ -130,8 +130,8 @@ class StreamDisplayManager:
             if content_field in parse_hidden_fields(request.chat.hidden_template_fields):
                 return
             source = (template.assistant_prefill() or "") + content
-            if template.group == "json":
-                # A partial JSON field match can select a nested key from hidden data.
+            if template.group in {"json", "markdown"}:
+                # Use the final parser for top-level JSON keys and Markdown section boundaries.
                 content = template.parse(source).fields.get(content_field, "")
             else:
                 parsed = template.parse_streaming(source)

@@ -258,16 +258,18 @@ class TelegramMessenger(Messenger):
             return False
 
         try:
-            async with asyncio.timeout(_RICH_DRAFT_TIMEOUT):
-                result = await app.bot.do_api_request(
+            result = await asyncio.wait_for(
+                app.bot.do_api_request(
                     "sendRichMessageDraft",
                     api_kwargs={
                         "chat_id": int(chat_id),
                         "draft_id": draft_id,
                         "rich_message": {"markdown": markdown},
                     },
-                )
-        except (TelegramError, TimeoutError):
+                ),
+                timeout=_RICH_DRAFT_TIMEOUT,
+            )
+        except (TelegramError, asyncio.TimeoutError):
             return False
         return result is True
 

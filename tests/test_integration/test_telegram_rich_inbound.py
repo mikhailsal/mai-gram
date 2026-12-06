@@ -145,7 +145,7 @@ async def conversation(tmp_path, monkeypatch, request):
                 send_datetime=False,
                 show_reasoning=False,
                 response_template=template or "empty",
-                hidden_template_fields='["thought"]',
+                hidden_template_fields='["thought", "Thought"]',
             )
         )
 
@@ -377,3 +377,20 @@ async def test_provider_failure_after_a_rich_draft_sends_only_the_error(
     assert conversation.deliveries == ["draft", "message"]
     assert "Partial answer" not in conversation.sent[0]
     assert await conversation.stored_turns("assistant") == []
+
+
+@pytest.mark.parametrize("conversation", ["markdown_headers"], indirect=True)
+async def test_rich_draft_uses_the_same_markdown_sections_as_the_final_answer(
+    conversation: TelegramConversation,
+):
+    conversation.chunks = [
+        (0, StreamChunk(content="## Thought\nPrivate thought\n\n## Content\nPublic answer")),
+        (2.0, StreamChunk(content="\n\n## Extra\nPrivate note")),
+        (2.0, StreamChunk(content="\n\n## Content\nDuplicate answer", finish_reason="stop")),
+    ]
+    await conversation.receive(_message(1, text="Show the answer"))
+
+    assert conversation.deliveries == ["draft", "message"]
+    assert conversation.drafts[0]["rich_message"]["markdown"] == "Public answer"
+    assert "Public answer" in conversation.sent[0]
+    assert "Duplicate answer" not in conversation.sent[0]
