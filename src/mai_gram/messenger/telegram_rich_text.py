@@ -126,22 +126,20 @@ def _render_list(value: object) -> str:
 
 def _render_table(block: Mapping[str, object]) -> str:
     cell_rows = [
-        [cell for item in row if "text" in (cell := _fields(item))]
+        [_fields(item) for item in row]
         for row in _items(block.get("cells"))
         if isinstance(row, (list, tuple))
     ]
     # HTML span attributes preserve cell placement in merged tables.
     with_spans = any(_span_attributes(cell) for row in cell_rows for cell in row)
     rows: list[str] = []
+    spanned_until: dict[int, int] = {}
     has_text = False
-    for row in cell_rows:
+    for row_index, row in enumerate(cell_rows):
         cells = [_inline_text(cell.get("text")) for cell in row]
         has_text = has_text or any(cell.strip() for cell in cells)
         if with_spans:
-            html_cells = "".join(
-                _html_cell(cell, text) for cell, text in zip(row, cells, strict=True)
-            )
-            rows.append(f"<tr>{html_cells}</tr>")
+            rows.append(_html_row(row, cells, row_index, spanned_until))
         elif cells:
             rows.append("| " + " | ".join(_table_cell(cell) for cell in cells) + " |")
     caption = _inline_text(block.get("caption")).strip()
@@ -153,12 +151,47 @@ def _render_table(block: Mapping[str, object]) -> str:
     return "\n".join(filter(None, (caption, table)))
 
 
+def _html_row(
+    row: list[Mapping[str, object]],
+    texts: list[str],
+    row_index: int,
+    spanned_until: dict[int, int],
+) -> str:
+    cells: list[str] = []
+    column = 0
+    for cell, text in zip(row, texts, strict=True):
+        width = _cell_span(cell, "colspan")
+        if "text" in cell:
+            while spanned_until.get(column, 0) > row_index:
+                column += 1
+            cells.append(_html_cell(cell, text))
+            height = _cell_span(cell, "rowspan")
+            if height > 1:
+                for offset in range(column, column + width):
+                    spanned_until[offset] = row_index + height
+        else:
+            # Telegram keeps invisible positions in each row. HTML already reserves
+            # the columns covered by a preceding rowspan.
+            cells.extend(
+                "<td></td>"
+                for offset in range(column, column + width)
+                if spanned_until.get(offset, 0) <= row_index
+            )
+        column += width
+    return f"<tr>{''.join(cells)}</tr>"
+
+
 def _span_attributes(cell: Mapping[str, object]) -> str:
     return "".join(
         f' {key}="{value}"'
         for key in ("rowspan", "colspan")
-        if isinstance(value := cell.get(key), int) and value > 1
+        if (value := _cell_span(cell, key)) > 1
     )
+
+
+def _cell_span(cell: Mapping[str, object], key: str) -> int:
+    value = cell.get(key)
+    return value if isinstance(value, int) and value > 1 else 1
 
 
 def _html_cell(cell: Mapping[str, object], text: str) -> str:

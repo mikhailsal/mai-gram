@@ -38,7 +38,7 @@ TABLE = {
         [{"text": "Item", "is_header": True}, {"text": "Total", "is_header": True}],
         [{"text": "Tickets"}, {"text": CELL}],
         [{"text": "Fees | tax"}, {"text": "3 ₽\n(estimate)"}],
-        [{}, {"text": "Subtotal"}, {"text": ""}],
+        [{}, {"text": "Subtotal"}],
     ],
 }
 PHOTO = {"file_id": "photo", "file_unique_id": "unique", "width": 1, "height": 1}
@@ -161,7 +161,7 @@ async def test_rich_table_and_selected_cell_reach_the_model(conversation: Telegr
     assert original == (
         "## Expenses\n\nTotal for May\n\n"
         "| Item | Total |\n| Tickets | 42 ₽ |\n| Fees \\| tax | 3 ₽ <br> (estimate) |\n"
-        "| Subtotal |  |\n\n"
+        "|  | Subtotal |\n\n"
         "1. Check\n\n```python\nif total:\n    print(total)\n```"
     )
     assert followup == "Quoted message:\n> 42 ₽\n\nWhat does this value mean?"
@@ -222,18 +222,23 @@ async def test_merged_table_keeps_spans_and_distinguishes_empty_cells(
             [
                 {"text": "Category", "is_header": True},
                 {"text": "Cost", "colspan": 2, "is_header": True},
-                {},
+                {"text": "Notes", "is_header": True},
             ],
-            [{"text": "Travel & meals", "rowspan": 2}, {"text": "12"}, {"text": "10"}],
-            [{}, {"text": ""}, {"text": "20"}],
+            [
+                {"text": "Travel & meals", "rowspan": 2},
+                {"text": "12"},
+                {"text": "10"},
+                {"text": "Estimated"},
+            ],
+            [{"colspan": 2}, {"text": ""}, {"text": "Confirmed"}],
         ],
     }
     await conversation.receive(_message(1, rich_message={"blocks": [table]}))
 
     text = (
-        '<table>\n<tr><th>Category</th><th colspan="2">Cost</th></tr>\n'
-        '<tr><td rowspan="2">Travel &amp; meals</td><td>12</td><td>10</td></tr>\n'
-        "<tr><td></td><td>20</td></tr>\n</table>"
+        '<table>\n<tr><th>Category</th><th colspan="2">Cost</th><th>Notes</th></tr>\n'
+        '<tr><td rowspan="2">Travel &amp; meals</td><td>12</td><td>10</td><td>Estimated</td></tr>\n'
+        "<tr><td></td><td></td><td>Confirmed</td></tr>\n</table>"
     )
     assert len(conversation.prompts) == 1
     assert conversation.prompts[0][-1].content == text
