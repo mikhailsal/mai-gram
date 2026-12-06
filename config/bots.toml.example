@@ -29,6 +29,8 @@
 #                               temperature, ...) during /start and /model.
 #                               If omitted, the "Custom model" option is hidden
 #                               and nobody on this bot can use arbitrary models.
+#   rich_drafts     (optional)  Preview formatted answers in private chats.
+#                               Defaults to false.
 #
 # ─────────────────────────────────────────────────────────────────────
 

@@ -7,6 +7,7 @@ keyboard building, and bot lifecycle management.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -50,6 +51,12 @@ __all__ = [
 
 logger = logging.getLogger(__name__)
 
+# https://core.telegram.org/bots/api#rich-message-limits
+_RICH_MESSAGE_MAX_LENGTH = 32_768
+_RICH_DRAFT_TIMEOUT = 2.0
+# https://core.telegram.org/bots/api#chat
+_MAX_CHAT_ID = (1 << 52) - 1
+
 
 class TelegramMessenger(Messenger):
     """Telegram implementation of the Messenger interface.
@@ -65,14 +72,17 @@ class TelegramMessenger(Messenger):
         A short identifier for this bot (e.g., the bot username).
         Used to distinguish companions created via different bots.
         If not provided, it will be resolved from the Telegram API on start.
+    rich_drafts_enabled:
+        Allow temporary rich drafts in eligible private chats.
     """
 
-    def __init__(self, token: str, *, bot_id: str = "") -> None:
+    def __init__(self, token: str, *, bot_id: str = "", rich_drafts_enabled: bool = False) -> None:
         if not token:
             raise MessengerError("Telegram bot token must not be empty")
 
         self._token = token
         self._bot_id = bot_id
+        self._rich_drafts_enabled = rich_drafts_enabled
         self._app: Application[Any, Any, Any, Any, Any, Any] | None = None
         self._message_handlers: list[MessageHandler] = []
         self._callback_handlers: list[MessageHandler] = []
@@ -219,6 +229,49 @@ class TelegramMessenger(Messenger):
             )
         except TelegramError as e:
             logger.warning("Failed to send typing indicator: %s", e)
+
+    def supports_rich_drafts(self, chat_id: str) -> bool:
+        """Return whether this running bot can send rich drafts to a private chat."""
+        app = self._app
+        if not self._rich_drafts_enabled or app is None or not app.running:
+            return False
+        if not chat_id.isascii() or not chat_id.isdecimal() or len(chat_id) > 16:
+            return False
+        if not 0 < int(chat_id) <= _MAX_CHAT_ID or not callable(
+            getattr(app.bot, "do_api_request", None)
+        ):
+            return False
+
+        bot_info = app.bot.bot
+        # Drafts need thread routing when private topic mode is enabled.
+        return not (
+            getattr(bot_info, "has_topics_enabled", False)
+            or bot_info.api_kwargs.get("has_topics_enabled")
+        )
+
+    async def send_rich_draft(self, chat_id: str, draft_id: int, markdown: str) -> bool:
+        """Send one temporary rich draft update through the public Bot API interface."""
+        app = self._app
+        if app is None or not self.supports_rich_drafts(chat_id):
+            return False
+        if draft_id == 0 or not 0 < len(markdown) <= _RICH_MESSAGE_MAX_LENGTH:
+            return False
+
+        try:
+            result = await asyncio.wait_for(
+                app.bot.do_api_request(
+                    "sendRichMessageDraft",
+                    api_kwargs={
+                        "chat_id": int(chat_id),
+                        "draft_id": draft_id,
+                        "rich_message": {"markdown": markdown},
+                    },
+                ),
+                timeout=_RICH_DRAFT_TIMEOUT,
+            )
+        except (TelegramError, asyncio.TimeoutError):
+            return False
+        return result is True
 
     def register_message_handler(self, handler: MessageHandler) -> None:
         """Register a handler for incoming text messages."""

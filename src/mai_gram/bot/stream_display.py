@@ -8,8 +8,11 @@ from __future__ import annotations
 
 import logging
 import time
+from secrets import randbelow
 from typing import TYPE_CHECKING
 
+from mai_gram.bot.executor_types import RichDraftState, parse_hidden_fields
+from mai_gram.core.md_to_telegram_rich import prepare_draft_markdown
 from mai_gram.messenger.base import OutgoingMessage
 
 if TYPE_CHECKING:
@@ -22,6 +25,7 @@ if TYPE_CHECKING:
     from mai_gram.response_templates.base import ResponseTemplate, StreamingParseResult
 
 logger = logging.getLogger(__name__)
+_DRAFT_UPDATE_INTERVAL = 1.0
 
 
 class StreamDisplayManager:
@@ -31,6 +35,11 @@ class StreamDisplayManager:
         self._messenger = messenger
         self._renderer = renderer
         self._last_sent_text: str | None = None
+
+    def start_rich_draft(self, chat_id: str) -> RichDraftState | None:
+        if self._messenger.supports_rich_drafts(chat_id) is not True:
+            return None
+        return RichDraftState(draft_id=randbelow(2**31 - 1) + 1)
 
     async def handle_turn_complete(
         self,
@@ -69,6 +78,11 @@ class StreamDisplayManager:
         *,
         template: ResponseTemplate | None = None,
     ) -> None:
+        if state.rich_draft is not None:
+            # A rejected preview still leaves the permanent send to finalization.
+            await self._update_rich_draft(request, state, state.rich_draft, template)
+            return
+
         current_reasoning = "".join(state.reasoning_parts)
         current_content = "".join(state.content_parts)
         display_len = len(current_reasoning) + len(current_content)
@@ -97,6 +111,48 @@ class StreamDisplayManager:
         await self._apply_rendered(request, state, sent_msg_ids, rendered, current_content)
         state.last_edit_time = now_mono
         state.last_display_len = display_len
+
+    async def _update_rich_draft(
+        self,
+        request: AssistantTurnRequest,
+        state: StreamState,
+        draft: RichDraftState,
+        template: ResponseTemplate | None,
+    ) -> None:
+        if draft.rejected or not state.content_parts:
+            return
+        now = time.monotonic()
+        if draft.last_update is not None and now - draft.last_update < _DRAFT_UPDATE_INTERVAL:
+            return
+        content = "".join(state.content_parts)
+        if template is not None and template.name != "empty":
+            content_field = template.content_field_name()
+            if content_field in parse_hidden_fields(request.chat.hidden_template_fields):
+                return
+            source = (template.assistant_prefill() or "") + content
+            if template.group in {"json", "markdown"}:
+                # Use the final parser for top-level JSON keys and Markdown section boundaries.
+                content = template.parse(source).fields.get(content_field, "")
+            else:
+                parsed = template.parse_streaming(source)
+                content = (
+                    parsed.active_content
+                    if parsed.active_field == content_field
+                    else parsed.completed_fields.get(content_field, "")
+                )
+        if not content.strip():
+            return
+        markdown = prepare_draft_markdown(content)
+        if markdown is None:
+            draft.rejected = True
+            return
+        if markdown == draft.last_markdown:
+            return
+        draft.last_update = now
+        draft.last_markdown = markdown
+        draft.rejected = not await self._messenger.send_rich_draft(
+            request.telegram_chat_id, draft.draft_id, markdown
+        )
 
     def _choose_renderer(
         self,

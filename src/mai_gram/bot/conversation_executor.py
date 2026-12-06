@@ -295,7 +295,8 @@ class ConversationExecutor:
         on_tool_call_display: Callable[..., Awaitable[None]],
         on_tool_result_display: Callable[..., Awaitable[None]],
     ) -> StreamOutcome:
-        state = StreamState()
+        draft = self._stream_display.start_rich_draft(request.telegram_chat_id)
+        state = StreamState(rich_draft=draft)
         stream_usage = None
         stream_cost: float | None = None
         stream_is_byok = False

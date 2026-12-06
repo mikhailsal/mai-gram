@@ -72,6 +72,16 @@ class ResponseDelivery:
 
 
 @dataclass(slots=True)
+class RichDraftState:
+    """Keep one draft ID and the last preview across a generation's subturns."""
+
+    draft_id: int
+    last_update: float | None = None
+    last_markdown: str = ""
+    rejected: bool = False
+
+
+@dataclass(slots=True)
 class StreamState:
     content_parts: list[str] = field(default_factory=list)
     reasoning_parts: list[str] = field(default_factory=list)
@@ -81,6 +91,7 @@ class StreamState:
     committed_content_offset: int = 0
     reasoning_committed: bool = False
     template_fields_committed: set[str] = field(default_factory=set)
+    rich_draft: RichDraftState | None = None
 
 
 @dataclass(frozen=True, slots=True)
