@@ -156,6 +156,7 @@ class CallbackSourceMessage:
     plain_text: str | None = None
     sent_at: datetime | None = None
     edited_at: datetime | None = None
+    is_rich: bool = False
 
 
 class MessengerError(Exception):
@@ -274,6 +275,14 @@ class Messenger(ABC):
     async def send_rich_draft(self, chat_id: str, draft_id: int, markdown: str) -> bool:
         """Send or update a temporary rich draft and return whether it was accepted."""
         return False
+
+    async def send_rich_message(self, message: OutgoingMessage) -> SendResult | None:
+        """Publish rich Markdown once.
+
+        None allows ordinary fallback (unsupported or explicitly rejected).
+        An unsuccessful result means publication could not be confirmed.
+        """
+        return None
 
     @abstractmethod
     def register_message_handler(self, handler: MessageHandler) -> None:

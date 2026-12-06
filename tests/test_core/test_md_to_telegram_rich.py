@@ -17,6 +17,12 @@ def test_preview_leaves_indented_fence_placement_to_telegram() -> None:
     assert prepare_draft_markdown(text) == text
 
 
+def test_final_checks_fences_after_an_indented_code_block() -> None:
+    text = " ```py\n print(1)\n ```\n\n```py\nprint(2)"
+
+    assert prepare_draft_markdown(text, close_indented_fences=True) == text + "\n```"
+
+
 @pytest.mark.parametrize(
     "text",
     [

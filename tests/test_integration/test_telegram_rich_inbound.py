@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from sqlalchemy import select
 from telegram import Update
+from telegram.error import TimedOut
 from telegram.ext import Updater
 from telegram.request import HTTPXRequest
 
@@ -59,7 +60,13 @@ class TelegramConversation:
         self.drafts: list[dict[str, Any]] = []
         self.deliveries: list[str] = []
         self.final_params: list[dict[str, Any]] = []
+        self.rich_messages: list[dict[str, Any]] = []
+        self.plain_messages: list[dict[str, Any]] = []
+        self.edited_ids: list[int] = []
+        self.deleted_ids: list[int] = []
         self.reject_drafts = False
+        self.rich_final_error: int | None = None
+        self.time_out_rich_final = False
         self.now = 10.0
         self.chunks: list[tuple[float, StreamChunk | LLMProviderError]] = [
             (0, StreamChunk(content="Offline answer.", finish_reason="stop"))
@@ -69,7 +76,7 @@ class TelegramConversation:
         match url.rsplit("/", 1)[-1]:
             case "getMe":
                 result = BOT
-            case "sendChatAction" | "setMyCommands":
+            case "sendChatAction" | "setMyCommands" | "answerCallbackQuery":
                 result = True
             case "sendRichMessageDraft":
                 self.drafts.append(kwargs["request_data"].parameters)
@@ -83,10 +90,36 @@ class TelegramConversation:
                 self.deliveries.append("message")
                 text = params["text"]
                 self.sent.append(text)
-                result = _message(next(self.sent_ids), text=text)
+                result = _message(
+                    next(self.sent_ids), text=text, reply_markup=params.get("reply_markup")
+                )
+                self.plain_messages.append(result)
+            case "sendRichMessage":
+                params = kwargs["request_data"].parameters
+                self.final_params.append(params)
+                self.deliveries.append("rich")
+                if self.rich_final_error is not None:
+                    error: dict[str, Any] = {"ok": False, "error_code": self.rich_final_error}
+                    if self.rich_final_error == 429:
+                        error.update(description="Too Many Requests", parameters={"retry_after": 1})
+                    return self.rich_final_error, json.dumps(error).encode()
+                result = _message(
+                    next(self.sent_ids),
+                    rich_message={"blocks": [TABLE]},
+                    reply_markup=params.get("reply_markup"),
+                    **{"from": BOT},
+                )
+                self.rich_messages.append(result)
+                if self.time_out_rich_final:
+                    # The server can publish the message before the client times out.
+                    raise TimedOut()
             case "editMessageText":
                 params = kwargs["request_data"].parameters
+                self.edited_ids.append(params["message_id"])
                 result = _message(params["message_id"], text=params["text"])
+            case "deleteMessage":
+                self.deleted_ids.append(kwargs["request_data"].parameters["message_id"])
+                result = True
             case _:
                 pytest.fail(f"Unexpected Telegram request to {url.rsplit('/', 1)[-1]}")
         return 200, json.dumps({"ok": True, "result": result}).encode()
@@ -105,6 +138,37 @@ class TelegramConversation:
         )
         assert update is not None
         await self.app.process_update(update)
+
+    async def press(self, source: dict[str, Any], action: str) -> None:
+        buttons = [button for row in source["reply_markup"]["inline_keyboard"] for button in row]
+        data = next(
+            button["callback_data"]
+            for button in buttons
+            if button["callback_data"].partition(":")[0] == action
+        )
+        update = Update.de_json(
+            {
+                "update_id": 10_000 + source["message_id"],
+                "callback_query": {
+                    "id": f"cb:{source['message_id']}:{action}",
+                    "from": USER,
+                    "chat_instance": "offline",
+                    "message": source,
+                    "data": data,
+                },
+            },
+            self.app.bot,
+        )
+        assert update is not None
+        await self.app.process_update(update)
+
+    async def cut_target(self) -> str | None:
+        async with get_session() as session:
+            return await session.scalar(
+                select(Message.content)
+                .join(Chat, Chat.cut_above_message_id == Message.id)
+                .where(Chat.id == CHAT_ID)
+            )
 
     async def stored_user_turns(self) -> list[str]:
         return await self.stored_turns("user")
@@ -325,13 +389,15 @@ async def test_rich_drafts_keep_formatting_and_hide_reasoning(conversation: Tele
     ]
     await conversation.receive(_message(1, text="Show me the totals"))
 
-    assert conversation.deliveries == ["draft", "draft", "message"]
+    assert conversation.deliveries == ["draft", "draft", "rich"]
     first, second = conversation.drafts
     assert first["draft_id"] == second["draft_id"]
     assert first["draft_id"] > 0
     assert first["rich_message"]["markdown"] == table
     assert second["rich_message"]["markdown"] == table + "\n" + code + "\n```"
-    assert "Hidden" not in conversation.sent[0]
+    assert conversation.final_params[0]["rich_message"]["markdown"] == (
+        table + "\n" + code + "\n```\n\n0/0 tokens"
+    )
     assert len(await conversation.stored_turns("assistant")) == 1
     buttons = conversation.final_params[0]["reply_markup"]["inline_keyboard"]
     assert {button["callback_data"].split(":")[0] for button in buttons[0]} == {"cut", "regen"}
@@ -359,9 +425,9 @@ async def test_rich_draft_does_not_expose_nested_json_content(conversation: Tele
     ]
     await conversation.receive(_message(1, text="Show the answer"))
 
-    assert conversation.deliveries == ["draft", "message"]
+    assert conversation.deliveries == ["draft", "rich"]
     assert conversation.drafts[0]["rich_message"]["markdown"] == "Public answer"
-    assert "Private" not in conversation.sent[0]
+    assert conversation.final_params[0]["rich_message"]["markdown"] == "Public answer\n\n0/0 tokens"
 
 
 @pytest.mark.parametrize("conversation", ["empty"], indirect=True)
@@ -390,10 +456,9 @@ async def test_rich_draft_uses_the_same_markdown_sections_as_the_final_answer(
     ]
     await conversation.receive(_message(1, text="Show the answer"))
 
-    assert conversation.deliveries == ["draft", "message"]
+    assert conversation.deliveries == ["draft", "rich"]
     assert conversation.drafts[0]["rich_message"]["markdown"] == "Public answer"
-    assert "Public answer" in conversation.sent[0]
-    assert "Duplicate answer" not in conversation.sent[0]
+    assert conversation.final_params[0]["rich_message"]["markdown"] == "Public answer\n\n0/0 tokens"
 
 
 @pytest.mark.parametrize("conversation", ["empty"], indirect=True)
@@ -411,3 +476,119 @@ async def test_markup_after_a_draft_uses_ordinary_final_delivery(
     assert await conversation.stored_turns("assistant") == [
         "A formatted answer\n\n<b>HTML example</b>"
     ]
+
+
+@pytest.mark.parametrize("conversation", ["empty"], indirect=True)
+async def test_history_controls_keep_the_rich_reply(conversation: TelegramConversation):
+    await conversation.receive(_message(1, text="Show the totals"))
+    answer = conversation.rich_messages[0]
+    answer["text"] = "Plain fallback supplied with rich content"
+    await conversation.press(answer, "cut")
+    cut_dialog = conversation.plain_messages[-1]
+    assert "Question: Show the totals" in cut_dialog["text"]
+    await conversation.press(cut_dialog, "cancel_action")
+    assert conversation.deleted_ids == [cut_dialog["message_id"]]
+    assert await conversation.cut_target() is None
+
+    await conversation.press(answer, "regen")
+    regen_dialog = conversation.plain_messages[-1]
+    assert "Response: Offline answer." in regen_dialog["text"]
+    conversation.chunks = [(0, StreamChunk(content="Revised answer.", finish_reason="stop"))]
+    await conversation.press(regen_dialog, "confirm_regen")
+    assert await conversation.stored_turns("assistant") == ["Revised answer."]
+    assert len(conversation.rich_messages) == 2
+
+    revised = conversation.rich_messages[-1]
+    revised["text"] = "Plain fallback supplied with rich content"
+    await conversation.press(revised, "cut")
+    confirm_cut = conversation.plain_messages[-1]
+    assert "Response: Revised answer." in confirm_cut["text"]
+    await conversation.press(confirm_cut, "confirm_cut")
+    assert await conversation.cut_target() == "Revised answer."
+    assert "History cut applied" in conversation.sent[-1]
+    assert conversation.edited_ids == []
+    assert all(
+        message["message_id"] not in conversation.deleted_ids for message in (answer, revised)
+    )
+
+
+@pytest.mark.parametrize("conversation", ["empty"], indirect=True)
+@pytest.mark.parametrize("status", [400, 404, 429])
+async def test_rejected_rich_final_falls_back_once(conversation: TelegramConversation, status: int):
+    conversation.rich_final_error = status
+    await conversation.receive(_message(1, text="Show the totals"))
+
+    assert conversation.deliveries == ["draft", "rich", "message"]
+    assert conversation.rich_messages == []
+    assert conversation.sent == ["Offline answer.\n\n0/0 tokens"]
+    assert "reply_markup" in conversation.final_params[-1]
+
+
+@pytest.mark.parametrize("conversation", ["empty"], indirect=True)
+@pytest.mark.parametrize("indent", ["", " ", "   "])
+async def test_usage_footer_stays_outside_an_unclosed_final_fence(
+    conversation: TelegramConversation,
+    indent: str,
+):
+    code = f"{indent}```py\n{indent}print(42)"
+    conversation.chunks = [(0, StreamChunk(content=code, finish_reason="stop"))]
+    await conversation.receive(_message(1, text="Show an example"))
+
+    assert conversation.deliveries == ["draft", "rich"]
+    assert conversation.final_params[0]["rich_message"]["markdown"] == (
+        code + f"\n{indent}```\n\n0/0 tokens"
+    )
+
+
+@pytest.mark.parametrize("conversation", ["json"], indirect=True)
+@pytest.mark.parametrize("visible_template_field", [False, True])
+async def test_visible_reasoning_keeps_ordinary_delivery(
+    conversation: TelegramConversation, visible_template_field: bool
+):
+    async with get_session() as session:
+        chat = await session.get(Chat, CHAT_ID)
+        assert chat is not None
+        chat.show_reasoning = not visible_template_field
+        if visible_template_field:
+            chat.hidden_template_fields = "[]"
+    conversation.chunks = [
+        (
+            0,
+            StreamChunk(
+                content='{"thought":"Template thought.","content":"Public answer."}',
+                reasoning="Provider reasoning.",
+                finish_reason="stop",
+            ),
+        )
+    ]
+    await conversation.receive(_message(1, text="Show the answer"))
+
+    assert conversation.deliveries[:2] == ["draft", "message"]
+    assert not conversation.rich_messages
+    assert "Public answer." in conversation.sent[0]
+    if visible_template_field:
+        assert "Template thought." in conversation.sent[1]
+
+
+@pytest.mark.parametrize("conversation", ["empty"], indirect=True)
+async def test_timed_out_rich_final_is_not_published_again(conversation: TelegramConversation):
+    conversation.time_out_rich_final = True
+    await conversation.receive(_message(1, text="Show the totals"))
+
+    assert conversation.deliveries == ["draft", "rich"]
+    assert len(conversation.rich_messages) == 1
+    assert await conversation.stored_turns("assistant") == ["Offline answer."]
+
+
+@pytest.mark.parametrize("conversation", ["empty"], indirect=True)
+async def test_timed_out_rich_regeneration_preserves_history(conversation: TelegramConversation):
+    await conversation.receive(_message(1, text="Show the totals"))
+    await conversation.press(conversation.rich_messages[0], "regen")
+    dialog = conversation.plain_messages[-1]
+    conversation.chunks = [(0, StreamChunk(content="Revised answer.", finish_reason="stop"))]
+    conversation.time_out_rich_final = True
+    await conversation.press(dialog, "confirm_regen")
+
+    assert conversation.deliveries == ["draft", "rich", "message", "draft", "rich"]
+    assert await conversation.stored_turns("assistant") == ["Offline answer."]
+    assert conversation.deleted_ids == [dialog["message_id"]]

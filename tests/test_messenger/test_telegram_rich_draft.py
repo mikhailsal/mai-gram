@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 from telegram.error import BadRequest, RetryAfter, TimedOut
 
+from mai_gram.messenger.base import OutgoingMessage
 from mai_gram.messenger.telegram import TelegramMessenger
 
 
@@ -88,6 +89,30 @@ async def test_rich_draft_rejects_invalid_payloads() -> None:
     assert not await messenger.send_rich_draft("42", 7, "x" * 32_769)
     request.assert_not_awaited()
     assert await messenger.send_rich_draft("42", 7, "é" * 32_768)
+
+
+async def test_rich_final_rejects_oversized_markdown_before_publication() -> None:
+    messenger, request = _running_messenger(rich_drafts_enabled=True)
+    message = OutgoingMessage(text="x" * 32_769, chat_id="42")
+
+    assert await messenger.send_rich_message(message) is None
+    request.assert_not_awaited()
+
+    message.text = "é" * 32_768
+    request.return_value = {"message_id": 7}
+    result = await messenger.send_rich_message(message)
+    assert result is not None and result.success and result.message_id == "7"
+
+
+@pytest.mark.parametrize("ack", [{}, {"message_id": 0}, {"message_id": True}])
+async def test_unusable_rich_final_acknowledgement_does_not_allow_fallback(ack: dict) -> None:
+    messenger, request = _running_messenger(rich_drafts_enabled=True)
+    request.return_value = ack
+
+    result = await messenger.send_rich_message(OutgoingMessage(text="Answer", chat_id="42"))
+
+    assert result is not None and not result.success and result.message_id is None
+    request.assert_awaited_once()
 
 
 @pytest.mark.parametrize(

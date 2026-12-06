@@ -272,10 +272,12 @@ class CallbackRouter:
         if message.platform == "telegram" and isinstance(target, int):
             question += "\nCheck the stored turn below before confirming this older button."
         confirm_data = f"confirm_{action}:{preview.token}"
+        # A rich answer keeps its body and buttons. Cut sends a separate confirmation.
         if (
             action == "cut"
             and not replace_old
             and source is not None
+            and not source.is_rich
             and source.text
             and parse_message_id(source.message_id) is not None
             and (isinstance(target, str) or match is True)
