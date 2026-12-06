@@ -92,7 +92,7 @@ class StopAwareProcessor(BaseUpdateProcessor):
             await self._worker
 
 
-class TelegramApplication(Application[Any, Any, Any, Any, Any, Any]):
+class StopAwareApplication(Application[Any, Any, Any, Any, Any, Any]):
     """Expose the source topic to replies and drain queued work before bot shutdown."""
 
     async def process_update(self, update: object) -> None:

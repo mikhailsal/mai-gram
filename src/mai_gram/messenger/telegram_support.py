@@ -43,12 +43,16 @@ from mai_gram.messenger.telegram_rich_text import (
     extract_selected_quote,
     render_rich_message,
 )
-from mai_gram.messenger.telegram_updates import StopAwareProcessor, thread_for_chat
-from mai_gram.messenger.telegram_updates import TelegramApplication as TelegramApplication
+from mai_gram.messenger.telegram_updates import (
+    StopAwareApplication,
+    StopAwareProcessor,
+    thread_for_chat,
+)
 
 if TYPE_CHECKING:
     import logging
 
+TelegramApplication = Application[Any, Any, Any, Any, Any, Any]
 ReplyMarkup = ReplyKeyboardRemove | InlineKeyboardMarkup | ReplyKeyboardMarkup | None
 TelegramUpdateHandler = Callable[[Update, Any], Coroutine[Any, Any, Any]]
 
@@ -121,7 +125,7 @@ def build_application(token: str, *, stop_enabled: bool = False) -> TelegramAppl
     """Create the Telegram application with resilient network timeouts."""
     return (
         Application.builder()
-        .application_class(TelegramApplication)
+        .application_class(StopAwareApplication)
         .token(token)
         .read_timeout(30.0)
         .write_timeout(30.0)
