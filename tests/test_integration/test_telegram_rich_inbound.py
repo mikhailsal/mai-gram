@@ -525,16 +525,18 @@ async def test_rejected_rich_final_falls_back_once(conversation: TelegramConvers
 
 
 @pytest.mark.parametrize("conversation", ["empty"], indirect=True)
+@pytest.mark.parametrize("indent", ["", " ", "   "])
 async def test_usage_footer_stays_outside_an_unclosed_final_fence(
     conversation: TelegramConversation,
+    indent: str,
 ):
-    code = "```py\nprint(42)"
+    code = f"{indent}```py\n{indent}print(42)"
     conversation.chunks = [(0, StreamChunk(content=code, finish_reason="stop"))]
     await conversation.receive(_message(1, text="Show an example"))
 
     assert conversation.deliveries == ["draft", "rich"]
     assert conversation.final_params[0]["rich_message"]["markdown"] == (
-        code + "\n```\n\n0/0 tokens"
+        code + f"\n{indent}```\n\n0/0 tokens"
     )
 
 

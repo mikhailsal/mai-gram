@@ -461,7 +461,7 @@ class ResponseRenderer:
         text = response_text + footer
         delivery = None
         if allow_rich and not header_html:
-            markdown = prepare_draft_markdown(response_text)
+            markdown = prepare_draft_markdown(response_text, close_indented_fences=True)
             if markdown is not None:
                 delivery = await self._deliver_rich_response(chat_id, markdown + footer, keyboard)
         if delivery is None:
