@@ -169,6 +169,7 @@ class ConversationRenderer(Protocol):
         show_reasoning: bool = False,
         keyboard: object = None,
         allow_rich: bool = False,
+        usage_footer: str = "",
     ) -> ResponseDelivery: ...
 
 

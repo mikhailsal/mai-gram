@@ -65,7 +65,7 @@ class TelegramConversation:
         self.edited_ids: list[int] = []
         self.deleted_ids: list[int] = []
         self.reject_drafts = False
-        self.reject_rich_final = False
+        self.rich_final_error: int | None = None
         self.time_out_rich_final = False
         self.now = 10.0
         self.chunks: list[tuple[float, StreamChunk | LLMProviderError]] = [
@@ -98,8 +98,11 @@ class TelegramConversation:
                 params = kwargs["request_data"].parameters
                 self.final_params.append(params)
                 self.deliveries.append("rich")
-                if self.reject_rich_final:
-                    return 400, b'{"ok":false,"error_code":400,"description":"Bad Request"}'
+                if self.rich_final_error is not None:
+                    error: dict[str, Any] = {"ok": False, "error_code": self.rich_final_error}
+                    if self.rich_final_error == 429:
+                        error.update(description="Too Many Requests", parameters={"retry_after": 1})
+                    return self.rich_final_error, json.dumps(error).encode()
                 result = _message(
                     next(self.sent_ids),
                     rich_message={"blocks": [TABLE]},
@@ -479,6 +482,7 @@ async def test_markup_after_a_draft_uses_ordinary_final_delivery(
 async def test_history_controls_keep_the_rich_reply(conversation: TelegramConversation):
     await conversation.receive(_message(1, text="Show the totals"))
     answer = conversation.rich_messages[0]
+    answer["text"] = "Plain fallback supplied with rich content"
     await conversation.press(answer, "cut")
     cut_dialog = conversation.plain_messages[-1]
     assert "Question: Show the totals" in cut_dialog["text"]
@@ -495,6 +499,7 @@ async def test_history_controls_keep_the_rich_reply(conversation: TelegramConver
     assert len(conversation.rich_messages) == 2
 
     revised = conversation.rich_messages[-1]
+    revised["text"] = "Plain fallback supplied with rich content"
     await conversation.press(revised, "cut")
     confirm_cut = conversation.plain_messages[-1]
     assert "Response: Revised answer." in confirm_cut["text"]
@@ -508,14 +513,59 @@ async def test_history_controls_keep_the_rich_reply(conversation: TelegramConver
 
 
 @pytest.mark.parametrize("conversation", ["empty"], indirect=True)
-async def test_rejected_rich_final_falls_back_once(conversation: TelegramConversation):
-    conversation.reject_rich_final = True
+@pytest.mark.parametrize("status", [400, 404, 429])
+async def test_rejected_rich_final_falls_back_once(conversation: TelegramConversation, status: int):
+    conversation.rich_final_error = status
     await conversation.receive(_message(1, text="Show the totals"))
 
     assert conversation.deliveries == ["draft", "rich", "message"]
     assert conversation.rich_messages == []
     assert conversation.sent == ["Offline answer.\n\n0/0 tokens"]
     assert "reply_markup" in conversation.final_params[-1]
+
+
+@pytest.mark.parametrize("conversation", ["empty"], indirect=True)
+async def test_usage_footer_stays_outside_an_unclosed_final_fence(
+    conversation: TelegramConversation,
+):
+    code = "```py\nprint(42)"
+    conversation.chunks = [(0, StreamChunk(content=code, finish_reason="stop"))]
+    await conversation.receive(_message(1, text="Show an example"))
+
+    assert conversation.deliveries == ["draft", "rich"]
+    assert conversation.final_params[0]["rich_message"]["markdown"] == (
+        code + "\n```\n\n0/0 tokens"
+    )
+
+
+@pytest.mark.parametrize("conversation", ["json"], indirect=True)
+@pytest.mark.parametrize("visible_template_field", [False, True])
+async def test_visible_reasoning_keeps_ordinary_delivery(
+    conversation: TelegramConversation, visible_template_field: bool
+):
+    async with get_session() as session:
+        chat = await session.get(Chat, CHAT_ID)
+        assert chat is not None
+        chat.show_reasoning = not visible_template_field
+        if visible_template_field:
+            chat.hidden_template_fields = "[]"
+    conversation.chunks = [
+        (
+            0,
+            StreamChunk(
+                content='{"thought":"Template thought.","content":"Public answer."}',
+                reasoning="Provider reasoning.",
+                finish_reason="stop",
+            ),
+        )
+    ]
+    await conversation.receive(_message(1, text="Show the answer"))
+
+    assert conversation.deliveries[:2] == ["draft", "message"]
+    assert not conversation.rich_messages
+    assert "Public answer." in conversation.sent[0]
+    if visible_template_field:
+        assert "Template thought." in conversation.sent[1]
 
 
 @pytest.mark.parametrize("conversation", ["empty"], indirect=True)

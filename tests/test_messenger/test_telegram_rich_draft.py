@@ -104,6 +104,17 @@ async def test_rich_final_rejects_oversized_markdown_before_publication() -> Non
     assert result is not None and result.success and result.message_id == "7"
 
 
+@pytest.mark.parametrize("ack", [{}, {"message_id": 0}, {"message_id": True}])
+async def test_unusable_rich_final_acknowledgement_does_not_allow_fallback(ack: dict) -> None:
+    messenger, request = _running_messenger(rich_drafts_enabled=True)
+    request.return_value = ack
+
+    result = await messenger.send_rich_message(OutgoingMessage(text="Answer", chat_id="42"))
+
+    assert result is not None and not result.success and result.message_id is None
+    request.assert_awaited_once()
+
+
 @pytest.mark.parametrize(
     "error",
     [

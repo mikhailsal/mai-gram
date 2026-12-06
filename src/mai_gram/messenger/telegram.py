@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from telegram.constants import ChatAction
-from telegram.error import BadRequest, EndPointNotFound, TelegramError
+from telegram.error import BadRequest, EndPointNotFound, RetryAfter, TelegramError
 
 from mai_gram.messenger.base import (
     CallbackSourceMessage,
@@ -291,6 +291,10 @@ class TelegramMessenger(Messenger):
             result = await self.bot.do_api_request("sendRichMessage", api_kwargs=params)
         except (BadRequest, EndPointNotFound) as exc:
             logger.debug("Telegram rejected the rich answer (%s)", type(exc).__name__)
+            return None
+        except RetryAfter as exc:
+            delay = exc.retry_after
+            await asyncio.sleep(delay if isinstance(delay, int) else delay.total_seconds())
             return None
         except (TelegramError, OSError, asyncio.TimeoutError) as exc:
             logger.warning("Could not confirm rich answer delivery (%s)", type(exc).__name__)

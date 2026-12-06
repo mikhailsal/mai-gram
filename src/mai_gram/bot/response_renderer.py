@@ -445,6 +445,7 @@ class ResponseRenderer:
         show_reasoning: bool = False,
         keyboard: object = None,
         allow_rich: bool = False,
+        usage_footer: str = "",
     ) -> ResponseDelivery:
         """Deliver the final response and report acceptance of answer content."""
         if not response_text or not response_text.strip():
@@ -456,27 +457,28 @@ class ResponseRenderer:
         if show_reasoning and response_reasoning and response_reasoning.strip():
             header_html = format_reasoning_html(response_reasoning, expandable=True)
 
+        footer = f"\n\n{usage_footer}" if usage_footer else ""
+        text = response_text + footer
         delivery = None
         if allow_rich and not header_html:
-            delivery = await self._deliver_rich_response(chat_id, response_text, keyboard)
+            markdown = prepare_draft_markdown(response_text)
+            if markdown is not None:
+                delivery = await self._deliver_rich_response(chat_id, markdown + footer, keyboard)
         if delivery is None:
             delivery = await self._send_long_message(
-                chat_id, response_text, header_html=header_html, keyboard=keyboard
+                chat_id, text, header_html=header_html, keyboard=keyboard
             )
         self._message_logger.log_outgoing(
             chat_id,
-            response_text,
+            text,
             success=delivery.content_delivered,
             message_id=delivery.sent_message_ids[-1] if delivery.sent_message_ids else None,
         )
         return delivery
 
     async def _deliver_rich_response(
-        self, chat_id: str, text: str, keyboard: object
+        self, chat_id: str, markdown: str, keyboard: object
     ) -> ResponseDelivery | None:
-        markdown = prepare_draft_markdown(text)
-        if markdown is None:
-            return None
         result = await self._messenger.send_rich_message(
             OutgoingMessage(text=markdown, chat_id=chat_id, keyboard=keyboard)
         )

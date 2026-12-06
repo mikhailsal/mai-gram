@@ -403,14 +403,14 @@ class ConversationExecutor:
             )
         if outcome.placeholder_msg_id and outcome.response_text.strip():
             return await self._finalize_with_placeholder(request, sent_msg_ids, outcome, footer, kb)
-        text = outcome.response_text + (f"\n\n{footer}" if footer else "")
         delivery = await self._renderer._deliver_response(
             request.telegram_chat_id,
-            response_text=text,
+            response_text=outcome.response_text,
             response_reasoning=outcome.response_reasoning,
             show_reasoning=request.show_reasoning,
             keyboard=kb,
             allow_rich=outcome.allow_rich,
+            usage_footer=footer,
         )
         sent_msg_ids.extend(delivery.sent_message_ids)
         return delivery
@@ -456,13 +456,11 @@ class ConversationExecutor:
             sent_msg_ids.append(outcome.placeholder_msg_id)
         if not content_text:
             return ResponseDelivery([])
-        if usage_footer:
-            content_text += f"\n\n{usage_footer}"
         if outcome.placeholder_msg_id:
             delivery = await self._renderer._finalize_placeholder(
                 request.telegram_chat_id,
                 outcome.placeholder_msg_id,
-                content_text,
+                content_text + (f"\n\n{usage_footer}" if usage_footer else ""),
                 header_html=header_html,
                 keyboard=keyboard,
             )
@@ -471,7 +469,9 @@ class ConversationExecutor:
                 request.telegram_chat_id,
                 response_text=content_text,
                 keyboard=keyboard,
-                allow_rich=outcome.allow_rich and not header_html,
+                allow_rich=outcome.allow_rich
+                and not (header_html or self._final_header_html(request, outcome)),
+                usage_footer=usage_footer,
             )
             if header_html and delivery.sent_message_ids:
                 r = await self._messenger.send_message(

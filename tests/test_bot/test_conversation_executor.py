@@ -534,11 +534,12 @@ class TestConversationExecutor:
 
         renderer._deliver_response.assert_awaited_once_with(
             request.telegram_chat_id,
-            response_text="Final answer\n\n1/2 tokens",
+            response_text="Final answer",
             response_reasoning=None,
             show_reasoning=False,
             keyboard=messenger.build_inline_keyboard.return_value,
             allow_rich=False,
+            usage_footer="1/2 tokens",
         )
         messenger.build_inline_keyboard.assert_called_once()
         assert sent_msg_ids == ["final-id"]
