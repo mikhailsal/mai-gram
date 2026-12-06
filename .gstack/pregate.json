@@ -1,0 +1,36 @@
+{
+  "runner": "python3 -m pytest -n0 {files}",
+  "dependencies": {
+    "tests/functional/**": [],
+    "tests/test_integration/**": []
+  },
+  "warn": ["lanes"],
+  "run_profiles": {
+    "ci.yml/checks": {
+      "workflow": "ci.yml",
+      "events": ["pull_request", "push", "workflow_dispatch"],
+      "jobs": ["Checks"],
+      "artifact": "coverage-tree"
+    },
+    "ci.yml/live": {
+      "workflow": "ci.yml",
+      "events": ["pull_request", "push", "workflow_dispatch"],
+      "jobs": ["Live provider"],
+      "artifact": "live-tree"
+    }
+  },
+  "ship_lanes_from": {
+    "make check": {
+      "profiles": ["ci.yml/checks"],
+      "jobs": ["Checks"]
+    },
+    "make test-cov": {
+      "profiles": ["ci.yml/checks"],
+      "jobs": ["Checks"]
+    },
+    "make test-functional-live-serial": {
+      "profiles": ["ci.yml/live"],
+      "jobs": ["Live provider"]
+    }
+  }
+}

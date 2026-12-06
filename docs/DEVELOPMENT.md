@@ -3,10 +3,10 @@
 ## Setup
 
 ```bash
-pip install -e ".[dev]"
+make install-dev
 ```
 
-This also installs the git pre-commit hook automatically.
+This installs the development dependencies and the Git pre-commit hook.
 
 ## Project Structure
 
@@ -207,6 +207,14 @@ The test suite is organized into **four tiers**, listed from fastest to slowest:
 
 ### Running tests
 
+Use a focused test during development. GitHub Actions runs the full suites automatically.
+
+```bash
+pytest -n0 path/to/test_file.py -k matching_test
+```
+
+These targets are also available for manual diagnostics.
+
 ```bash
 # All local tests (unit + integration + functional_local)
 make test-local
@@ -221,7 +229,7 @@ make test-functional-local        # Local CLI subprocess tests (no API)
 make test-functional-live         # Live tests (requires OPENROUTER_API_KEY in env or .env)
 make test-functional-live-serial  # Live tests without parallelism (useful for debugging)
 
-# With coverage enforcement
+# Offline suite with coverage enforcement
 make test-cov
 
 # Stop on first failure
@@ -242,7 +250,7 @@ a separate step. The `make test` and `make test-cov` targets handle this automat
 | Tests a single function/class with mocks | `tests/test_<module>/` | *(none)* | xdist parallel |
 | Exercises BotHandler/DB with stub LLM (no real API) | `tests/test_integration/` | `@pytest.mark.integration` | **serial** (`-n0`) |
 | Spawns `mai-chat` subprocess, tests CLI behavior (no API) | `tests/functional/` | `pytestmark = pytest.mark.functional_local` | xdist parallel |
-| Calls real OpenRouter API or requires `OPENROUTER_API_KEY` | `tests/functional/` | `pytestmark = pytest.mark.functional_live` (+ `requires_openrouter_api_key` fixture) | xdist parallel |
+| Calls real OpenRouter API or requires `OPENROUTER_API_KEY` | `tests/functional/` | `pytestmark = pytest.mark.functional_live` (+ `requires_openrouter_api_key` fixture) | serial in CI |
 
 **Why integration tests run serially:** They instantiate real `BotHandler` instances with
 in-process databases and manipulate global singletons (`init_db`, `_settings_instance`).
@@ -261,16 +269,6 @@ def test_something_that_needs_real_api(shared_functional_cli, requires_openroute
     ...
 ```
 
-### Execution order in pre-commit
-
-The pre-commit hook and `make precommit` guarantee this order:
-
-1. Lint / format / type check / size audit (fast static checks)
-2. **Local tests + coverage** (unit + integration + functional_local)
-3. **Live functional tests** (real API calls, slowest)
-
-This ensures fast failures are caught before spending time/money on live API calls.
-
 ## Linting & Formatting
 
 ```bash
@@ -282,38 +280,22 @@ make check                 # All four at once
 make fix                   # Auto-fix lint + reformat
 ```
 
-## Pre-commit Hook
+## CI and local checks
 
-A git pre-commit hook enforces quality gates before every commit:
-
-1. **Lint** — `ruff check` passes with zero errors
-2. **Format** — `ruff format --check` confirms consistent formatting
-3. **Type check** — `mypy` passes with zero errors (strict mode)
-4. **Code size audit** — oversized Python files and functions are reported to keep refactoring pressure visible while the current hotspots are being decomposed
-5. **Local tests + coverage** — unit, integration, and local functional tests pass with ≥ 92% code coverage
-6. **Live functional tests** — the real `mai-chat` integration suite passes with a valid `OPENROUTER_API_KEY`
-
-Local tests run **first** (step 5) so that fast failures are caught before expensive live API calls (step 6).
-
-If `OPENROUTER_API_KEY` is not already exported, the hook and `make precommit` will try to load it from `.env`. If no key is available, the live functional step fails instead of silently skipping the real-provider coverage.
-
-The hook is installed automatically by `make install-dev`. To install manually:
+The Git pre-commit hook runs `make precommit`, which checks lint, formatting, and code size. `make install-dev` installs it on new checkouts. After the workflow is passing on `main`, refresh the hook in an existing checkout with `make install-hooks`. Linked worktrees share the installed hook.
 
 ```bash
 make install-hooks
 ```
 
-To skip the hook for a single commit (use sparingly):
+The [CI workflow](../.github/workflows/ci.yml) runs on pull requests targeting `main`, pushes to `main`, and manual dispatches.
 
-```bash
-git commit --no-verify
-```
+- **Checks** runs `make check` (including strict mypy) and `make test-cov`. Coverage includes unit tests, CLI tests with stub providers, and serial in-process integration tests. `pyproject.toml` sets the minimum to 92%.
+- **Live provider** runs `make test-functional-live-serial` after **Checks** passes. It runs for branches in this repository. Fork pull requests receive the offline checks. The live job fails on a missing `OPENROUTER_API_KEY` Actions secret.
 
-To run the same checks manually without committing:
+Add a dedicated `OPENROUTER_API_KEY` under the repository's **Settings → Secrets and variables → Actions** before running live jobs. Set the `OPENROUTER_BASE_URL` Actions variable if CI should use a different endpoint. A developer's `.env` stays local.
 
-```bash
-make precommit
-```
+Check the introducing pull request's jobs in Actions. After the gstack policy reaches `main`, `/gstack-ship` reuses successful CI for the candidate tree. If CI is pending or its evidence is stale, wait for the current run or rerun it in Actions. For a fork contribution, run the live checks on a maintainer-controlled branch before landing.
 
 ## Auto-Reload
 

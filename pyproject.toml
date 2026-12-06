@@ -38,6 +38,9 @@ mai-chat = "mai_gram.console_runner:main"
 target-version = "py310"
 line-length = 100
 
+[tool.ruff.format]
+exclude = ["*.md"]
+
 [tool.ruff.lint]
 select = ["E", "F", "I", "N", "W", "UP", "B", "A", "SIM", "TCH", "C4", "PTH", "DTZ", "T20", "RUF", "S"]
 

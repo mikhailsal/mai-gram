@@ -26,9 +26,14 @@ RESET := \033[0m
 
 # Python interpreter
 PYTHON := python3
+PYTEST ?= pytest
 
 # Default test chat ID
 CHAT ?= test-makefile
+
+# Optional JUnit reports for CI evidence.
+PYTEST_REPORT_DIR ?=
+pytest_report = $(if $(PYTEST_REPORT_DIR),--junitxml="$(PYTEST_REPORT_DIR)/$(1).xml")
 
 #------------------------------------------------------------------------------
 # Help
@@ -103,12 +108,12 @@ test-v: ## Run all tests with verbose output
 	pytest -v
 	pytest tests/test_integration -n0 -v
 
-test-cov: ## Run tests with coverage report (enforces minimum from pyproject.toml)
-	pytest --cov=mai_gram --cov-report=term-missing --cov-config=pyproject.toml
-	pytest tests/test_integration -n0 --cov=mai_gram --cov-config=pyproject.toml --cov-append --cov-report=term-missing
+test-cov: ## Run offline tests with coverage (enforces minimum from pyproject.toml)
+	$(PYTEST) -m "not functional_live and not functional" --cov=mai_gram --cov-report=term-missing --cov-config=pyproject.toml $(call pytest_report,coverage)
+	$(PYTEST) tests/test_integration -n0 --cov=mai_gram --cov-config=pyproject.toml --cov-append --cov-report=term-missing $(call pytest_report,integration)
 
-test-cov-html: ## Run tests with HTML coverage report
-	pytest --cov=mai_gram --cov-report=html --cov-config=pyproject.toml
+test-cov-html: ## Run offline tests with HTML coverage report
+	pytest -m "not functional_live and not functional" --cov=mai_gram --cov-report=html --cov-config=pyproject.toml
 	pytest tests/test_integration -n0 --cov=mai_gram --cov-config=pyproject.toml --cov-append --cov-report=html
 	@echo "Coverage report generated in htmlcov/index.html"
 
@@ -141,7 +146,7 @@ test-functional-live-serial: ## Run live functional tests serially (no paralleli
 		echo "OPENROUTER_API_KEY is required for live functional tests"; \
 		exit 1; \
 	fi; \
-	pytest -n 0 -m "functional_live or functional" --run-functional
+	$(PYTEST) -n 0 -m "functional_live or functional" --run-functional $(call pytest_report,live)
 
 test-local: ## Run all local tests (unit + integration + local functional)
 	pytest -m "not functional_live and not functional"
@@ -176,13 +181,13 @@ fix: lint-fix format ## Auto-fix linting issues and format code
 
 ##@ Pre-commit
 
-precommit: check test-cov test-functional-live ## Run all pre-commit checks (local tests first via coverage, then live)
+precommit: lint format-check size-check ## Run quick local lint, format, and size checks
 
-install-hooks: ## Install git pre-commit hook (enforces quality on every commit)
-	@cp scripts/pre-commit .git/hooks/pre-commit
-	@chmod +x .git/hooks/pre-commit
-	@echo "Pre-commit hook installed. It will run lint, format, typecheck, size enforcement, coverage, and live functional tests before each commit."
-	@echo "Skip once with: git commit --no-verify"
+install-hooks: ## Install the lightweight git pre-commit hook
+	@hook="$$(git rev-parse --git-path hooks/pre-commit)" && \
+		mkdir -p "$$(dirname "$$hook")" && \
+		install -m 755 scripts/pre-commit "$$hook"
+	@echo "Pre-commit hook installed. It will run lint, formatting, and code size checks before each commit."
 
 ##@ Docker
 
