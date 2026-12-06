@@ -37,6 +37,11 @@ from mai_gram.messenger.base import (
 from mai_gram.messenger.base import (
     MessageHandler as IncomingMessageHandler,
 )
+from mai_gram.messenger.telegram_rich_text import (
+    RichMessageFilter,
+    extract_selected_quote,
+    render_rich_message,
+)
 
 if TYPE_CHECKING:
     import logging
@@ -58,6 +63,10 @@ def convert_update_to_message(update: Update, *, bot_id: str = "") -> IncomingMe
         return None
 
     message_type, command, command_args = _classify_message(message)
+    rich_text = render_rich_message(message)
+    text = rich_text or message.text or message.caption or ""
+    if message_type is MessageType.OTHER and rich_text is not None:
+        message_type = MessageType.TEXT if text else MessageType.UNSUPPORTED
     document_file_id, document_file_name, document_mime_type, document_file_size = (
         _extract_document_fields(message)
     )
@@ -68,7 +77,7 @@ def convert_update_to_message(update: Update, *, bot_id: str = "") -> IncomingMe
         user_id=str(message.from_user.id) if message.from_user else "",
         message_id=str(message.message_id),
         message_type=message_type,
-        text=message.text or message.caption or "",
+        text=text,
         command=command,
         command_args=command_args,
         timestamp=message.date,
@@ -79,6 +88,7 @@ def convert_update_to_message(update: Update, *, bot_id: str = "") -> IncomingMe
         document_file_size=document_file_size,
         photo_file_id=photo_file_id,
         raw=update,
+        quoted_text=extract_selected_quote(message),
     )
 
 
@@ -156,7 +166,9 @@ def register_handlers(
         app.add_handler(MessageHandler(filters.PHOTO, handle_photo))
 
     if message_handlers:
-        app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
+        app.add_handler(
+            MessageHandler((filters.TEXT | RichMessageFilter()) & ~filters.COMMAND, handle_message)
+        )
 
 
 async def register_bot_commands(

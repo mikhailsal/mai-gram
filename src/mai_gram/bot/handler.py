@@ -23,7 +23,7 @@ from mai_gram.bot.middleware import MessageLogger, RateLimitConfig, RateLimiter
 from mai_gram.config import get_settings
 from mai_gram.db.database import get_session
 from mai_gram.db.models import Chat
-from mai_gram.messenger.base import IncomingMessage, OutgoingMessage
+from mai_gram.messenger.base import IncomingMessage, MessageType, OutgoingMessage
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -402,6 +402,14 @@ class BotHandler:
         if not await self._access_control.check_access(message):
             return
         if not await self._rate_limiter.check_rate_limit(message.user_id, message.chat_id):
+            return
+        if message.message_type is MessageType.UNSUPPORTED:
+            await self._messenger.send_message(
+                OutgoingMessage(
+                    text="I couldn't read this formatted message. Please resend it as plain text.",
+                    chat_id=message.chat_id,
+                )
+            )
             return
 
         if self.is_in_setup(message.user_id):
