@@ -26,6 +26,14 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+async def discard_failed_delivery(messenger: Messenger, chat_id: str, sent_ids: list[str]) -> None:
+    """Remove messages emitted by a replacement that could not be saved."""
+    for message_id in dict.fromkeys(sent_ids):
+        if not await messenger.delete_message(chat_id, message_id):
+            logger.warning("Could not remove failed replacement message %s", message_id)
+    sent_ids.clear()
+
+
 class ResponseRenderer:
     """Render assistant responses into Telegram-safe message parts."""
 

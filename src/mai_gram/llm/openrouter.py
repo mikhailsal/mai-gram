@@ -36,6 +36,7 @@ from mai_gram.llm.provider import (
     StreamChunk,
     ToolCall,
     ToolDefinition,
+    closing_stream,
 )
 
 if TYPE_CHECKING:
@@ -195,8 +196,9 @@ class OpenRouterProvider(LLMProvider):
             extra_params=extra_params,
         )
 
-        async for chunk in self._stream_with_retry("/chat/completions", payload):
-            yield chunk
+        async with closing_stream(self._stream_with_retry("/chat/completions", payload)) as stream:
+            async for chunk in stream:
+                yield chunk
 
     async def count_tokens(
         self,
@@ -343,8 +345,9 @@ class OpenRouterProvider(LLMProvider):
         try:
             for attempt in range(1, self._max_retries + 2):
                 try:
-                    async for chunk in self._stream_sse(path, payload):
-                        yield chunk
+                    async with closing_stream(self._stream_sse(path, payload)) as stream:
+                        async for chunk in stream:
+                            yield chunk
                     return  # successful stream completed
                 except (LLMRateLimitError, LLMProviderError) as exc:
                     last_exc = exc

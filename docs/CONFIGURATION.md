@@ -40,15 +40,21 @@ directory is bind-mounted, so editing it on the server takes effect with a
 Set `rich_drafts = true` in a test bot's `[[bots]]` entry to try formatted
 previews and rich final answers in private chats. The preview shows the
 template's visible answer field or the plain answer. JSON templates wait for
-a complete object. Permanent rich replies include the usual history controls.
+a complete object. Stop is available while the bot shows a thinking indicator
+or streams a preview. Pressing it closes the model stream. The last acknowledged
+answer preview becomes a permanent reply with the usual history controls after
+Telegram confirms publication. Stopping at the thinking indicator adds no reply.
 Cut confirms the change in a separate message so the rich reply keeps its
 formatting and buttons.
 
-The setting defaults to `false`. Groups, private topic mode, unsupported
-formatting such as raw HTML or Markdown media, and answers with visible
-reasoning or auxiliary template sections use ordinary final delivery. An
-explicit rejection also uses ordinary delivery. If Telegram may have accepted
-the final send before the connection failed, the bot does not send it again.
+The setting defaults to `false`. In private topic mode, drafts and rich replies
+target the source topic when Telegram provides its thread ID. Groups, private
+topics with no known thread ID, unsupported formatting such as raw HTML or
+Markdown media, and answers with visible reasoning or auxiliary template
+sections use ordinary final delivery. A completed answer also uses ordinary
+delivery if Telegram explicitly rejects the rich send. If Telegram may have
+accepted the final send before the connection failed, the bot does not send it
+again.
 
 ## Data Directory Layout
 

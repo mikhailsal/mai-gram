@@ -146,6 +146,7 @@ class MessageStore:
         timezone_name: str = "UTC",
         show_datetime: bool = True,
         commit: bool = False,
+        history_ref: str | None = None,
     ) -> Message:
         """Save a message, staging it when the store is bound to a history prefix."""
         if timestamp is not None:
@@ -177,9 +178,11 @@ class MessageStore:
         )
         if timestamp is not None:
             message.timestamp = timestamp
+        if history_ref is not None:
+            message.history_ref = history_ref
 
         if self._through_message_id is not None:
-            message.history_ref = uuid4().hex
+            message.history_ref = history_ref or uuid4().hex
             if timestamp is None:
                 message.timestamp = datetime.now(timezone.utc).replace(tzinfo=None)
             self.staged.append(message)
@@ -190,6 +193,14 @@ class MessageStore:
         if commit:
             await self._session.commit()
         return message
+
+    async def discard_messages(self, messages: list[Message]) -> None:
+        """Discard rows from an interrupted tool turn in this store."""
+        for message in messages:
+            if self._through_message_id is not None:
+                self.staged.remove(message)
+            else:
+                await self._session.delete(message)
 
     async def get_recent(
         self,

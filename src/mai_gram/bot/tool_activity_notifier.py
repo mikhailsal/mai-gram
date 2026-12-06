@@ -2,18 +2,66 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import TYPE_CHECKING
 
+from mai_gram.memory.messages import parse_persisted_tool_calls
 from mai_gram.messenger.base import OutgoingMessage
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Coroutine
+    from typing import Any
 
     from mai_gram.bot.conversation_executor import AssistantTurnRequest
     from mai_gram.db.models import Message
     from mai_gram.llm.provider import ToolCall
     from mai_gram.messenger.base import Messenger
+
+
+class ToolActivityHistory:
+    """Track the pending retry target and any tool turn interrupted by a stop."""
+
+    def __init__(self, retry_ref: str | None) -> None:
+        self.retry_ref = retry_ref
+        self.incomplete: list[Message] = []
+        self._pending_results: set[str] = set()
+
+    def record(self, stored: Message) -> None:
+        self.retry_ref = stored.history_ref if stored.role == "tool" else None
+        if stored.role == "assistant":
+            calls = parse_persisted_tool_calls(stored.tool_calls, message_id=stored.id) or []
+            self._pending_results = {call.id for call in calls}
+            self.incomplete = [stored] if self._pending_results else []
+        elif (result_id := stored.tool_call_id) is not None and result_id in self._pending_results:
+            self._pending_results.remove(result_id)
+            self.incomplete.append(stored)
+            if not self._pending_results:
+                self.incomplete.clear()
+
+
+async def _save_tool_activity(
+    write: Coroutine[Any, Any, Message],
+    on_persisted: Callable[[Message], None] | None,
+    *,
+    cancellable: bool,
+) -> None:
+    async def save() -> None:
+        stored = await write
+        if on_persisted is not None:
+            on_persisted(stored)
+
+    if not cancellable:
+        await save()
+        return
+
+    # Finish any in-flight history write before the cancellation discards an incomplete turn.
+    task = asyncio.create_task(save())
+    try:
+        await asyncio.shield(task)
+    except asyncio.CancelledError:
+        await task
+        raise
 
 
 class ToolActivityNotifier:
@@ -28,12 +76,13 @@ class ToolActivityNotifier:
         sent_msg_ids: list[str],
         *,
         on_persisted: Callable[[Message], None] | None = None,
+        cancellable: bool = False,
     ) -> tuple[
         Callable[..., Awaitable[None]],
         Callable[..., Awaitable[None]],
     ]:
         async def _on_tool_call_display(*, content: str, tool_calls: list[ToolCall]) -> None:
-            stored = await request.message_store.save_message(
+            write = request.message_store.save_message(
                 request.chat.id,
                 "assistant",
                 content or "",
@@ -41,8 +90,7 @@ class ToolActivityNotifier:
                 timezone_name=request.timezone_name,
                 show_datetime=request.show_datetime,
             )
-            if on_persisted is not None:
-                on_persisted(stored)
+            await _save_tool_activity(write, on_persisted, cancellable=cancellable)
             await self._maybe_send_tool_call_display(request, sent_msg_ids, tool_calls)
 
         async def _on_tool_result_display(
@@ -56,7 +104,7 @@ class ToolActivityNotifier:
             server_name: str | None,
         ) -> None:
             del arguments, server_name
-            stored = await request.message_store.save_message(
+            write = request.message_store.save_message(
                 request.chat.id,
                 "tool",
                 content,
@@ -64,8 +112,7 @@ class ToolActivityNotifier:
                 timezone_name=request.timezone_name,
                 show_datetime=request.show_datetime,
             )
-            if on_persisted is not None:
-                on_persisted(stored)
+            await _save_tool_activity(write, on_persisted, cancellable=cancellable)
             await self._maybe_send_tool_result_display(
                 request,
                 sent_msg_ids,

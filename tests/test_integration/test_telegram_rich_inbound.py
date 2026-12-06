@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from itertools import count
 from types import SimpleNamespace
@@ -16,12 +17,14 @@ from telegram.ext import Updater
 from telegram.request import HTTPXRequest
 
 from mai_gram.bot.handler import BotHandler
+from mai_gram.config_loaders import BotConfig
 from mai_gram.db.database import close_db, get_session, init_db
 from mai_gram.db.migrations import run_migrations
 from mai_gram.db.models import Chat, Message
 from mai_gram.llm.provider import LLMProviderError, StreamChunk
 from mai_gram.messenger.telegram import TelegramMessenger
 from mai_gram.messenger.telegram_support import build_application
+from mai_gram.messenger.telegram_updates import StopAwareProcessor
 
 if TYPE_CHECKING:
     from mai_gram.llm.provider import ChatMessage
@@ -68,6 +71,16 @@ class TelegramConversation:
         self.rich_final_error: int | None = None
         self.time_out_rich_final = False
         self.now = 10.0
+        self.provider_started = asyncio.Event()
+        self.provider_closed = asyncio.Event()
+        self.before_chunks: asyncio.Event | None = None
+        self.after_chunks: asyncio.Event | None = None
+        self.draft_requests: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        self.draft_gates: dict[int, asyncio.Event] = {}
+        self.final_started = asyncio.Event()
+        self.final_gate: asyncio.Event | None = None
+        self.provider_closed_on_publish: list[bool] = []
+        self.stop_update_ids = count(90_000)
         self.chunks: list[tuple[float, StreamChunk | LLMProviderError]] = [
             (0, StreamChunk(content="Offline answer.", finish_reason="stop"))
         ]
@@ -79,8 +92,13 @@ class TelegramConversation:
             case "sendChatAction" | "setMyCommands" | "answerCallbackQuery":
                 result = True
             case "sendRichMessageDraft":
-                self.drafts.append(kwargs["request_data"].parameters)
+                params = kwargs["request_data"].parameters
+                self.drafts.append(params)
                 self.deliveries.append("draft")
+                self.draft_requests.put_nowait(params)
+                gate = self.draft_gates.get(len(self.drafts))
+                if gate is not None:
+                    await gate.wait()
                 if self.reject_drafts:
                     return 400, b'{"ok":false,"error_code":400,"description":"Bad Request"}'
                 result = True
@@ -98,6 +116,10 @@ class TelegramConversation:
                 params = kwargs["request_data"].parameters
                 self.final_params.append(params)
                 self.deliveries.append("rich")
+                self.provider_closed_on_publish.append(self.provider_closed.is_set())
+                self.final_started.set()
+                if self.final_gate is not None:
+                    await self.final_gate.wait()
                 if self.rich_final_error is not None:
                     error: dict[str, Any] = {"ok": False, "error_code": self.rich_final_error}
                     if self.rich_final_error == 429:
@@ -126,11 +148,19 @@ class TelegramConversation:
 
     async def generate(self, messages: list[ChatMessage], **_: Any):
         self.prompts.append(messages)
-        for delay, chunk in self.chunks:
-            self.now += delay
-            if isinstance(chunk, LLMProviderError):
-                raise chunk
-            yield chunk
+        self.provider_started.set()
+        try:
+            if self.before_chunks is not None:
+                await self.before_chunks.wait()
+            for delay, chunk in self.chunks:
+                self.now += delay
+                if isinstance(chunk, LLMProviderError):
+                    raise chunk
+                yield chunk
+            if self.after_chunks is not None:
+                await self.after_chunks.wait()
+        finally:
+            self.provider_closed.set()
 
     async def receive(self, payload: dict[str, Any]) -> None:
         update = Update.de_json(
@@ -138,6 +168,33 @@ class TelegramConversation:
         )
         assert update is not None
         await self.app.process_update(update)
+
+    async def stop(
+        self, draft_id: int, *, chat_id: int = 100, thread_id: int | None = None
+    ) -> None:
+        stopped: dict[str, Any] = {"chat": {"id": chat_id, "type": "private"}, "draft_id": draft_id}
+        if thread_id is not None:
+            stopped["message_thread_id"] = thread_id
+        update = Update.de_json(
+            {"update_id": next(self.stop_update_ids), "stopped_message_generation": stopped},
+            self.app.bot,
+        )
+        assert update is not None
+        await self.app.update_queue.put(update)
+        await asyncio.wait_for(self.app.update_queue.join(), timeout=2)
+
+    async def enqueue(self, payload: dict[str, Any]) -> None:
+        update = Update.de_json(
+            {"update_id": payload["message_id"], "message": payload}, self.app.bot
+        )
+        assert update is not None
+        await self.app.update_queue.put(update)
+
+    async def drain(self) -> None:
+        await asyncio.wait_for(self.app.update_queue.join(), timeout=2)
+        processor = self.app.update_processor
+        assert isinstance(processor, StopAwareProcessor)
+        await asyncio.wait_for(asyncio.shield(processor.drain()), timeout=2)
 
     async def press(self, source: dict[str, Any], action: str) -> None:
         buttons = [button for row in source["reply_markup"]["inline_keyboard"] for button in row]
@@ -186,11 +243,12 @@ class TelegramConversation:
 
 @pytest.fixture
 async def conversation(tmp_path, monkeypatch, request):
-    app = build_application("123:offline")
-    flow = TelegramConversation(app)
     template = getattr(request, "param", None)
-    monkeypatch.setattr("mai_gram.messenger.telegram.build_application", lambda _token: app)
-    monkeypatch.setattr(Updater, "start_polling", AsyncMock())
+    app = build_application("123:offline", stop_enabled=template is not None)
+    flow = TelegramConversation(app)
+    monkeypatch.setattr("mai_gram.messenger.telegram.build_application", lambda _token, **_: app)
+    polling = AsyncMock()
+    monkeypatch.setattr(Updater, "start_polling", polling)
     monkeypatch.setattr(HTTPXRequest, "do_request", flow.telegram_response)
     monkeypatch.setattr(
         "mai_gram.bot.stream_display.time", SimpleNamespace(monotonic=lambda: flow.now)
@@ -218,9 +276,17 @@ async def conversation(tmp_path, monkeypatch, request):
     )
     monkeypatch.setattr(messenger, "download_file", flow.download)
     provider = MagicMock(count_tokens=AsyncMock(return_value=0), generate_stream=flow.generate)
-    BotHandler(messenger, provider, test_mode=True, memory_data_dir=str(tmp_path))
+    flow.handler = BotHandler(
+        messenger,
+        provider,
+        test_mode=True,
+        memory_data_dir=str(tmp_path),
+        bot_config=BotConfig("123:offline", allowed_users=[100]),
+    )
     await messenger.start()
     try:
+        if template is not None:
+            assert "stopped_message_generation" in polling.await_args.kwargs["allowed_updates"]
         yield flow
     finally:
         await messenger.stop()

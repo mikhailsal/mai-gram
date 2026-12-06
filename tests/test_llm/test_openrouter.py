@@ -6,7 +6,7 @@ All tests use mocked HTTP responses - no real API calls are made.
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import PropertyMock, patch
 
 import httpx
@@ -26,7 +26,11 @@ from mai_gram.llm.provider import (
     TokenUsage,
     ToolCall,
     ToolDefinition,
+    closing_stream,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -1731,6 +1735,32 @@ class TestActiveRequestsCounter:
         assert all(v == 1 for v in during_stream)
         assert provider.active_requests == 0
         await provider.close()
+
+    async def test_closing_a_suspended_stream_closes_the_http_body(
+        self, sample_messages: list[ChatMessage]
+    ) -> None:
+        class Body(httpx.AsyncByteStream):
+            closed = False
+
+            async def __aiter__(self) -> AsyncIterator[bytes]:
+                yield _make_stream_lines(["Partial"]).encode()
+
+            async def aclose(self) -> None:
+                self.closed = True
+
+        body = Body()
+        transport = httpx.MockTransport(lambda _: httpx.Response(200, stream=body))
+        provider = OpenRouterProvider(api_key=API_KEY)
+        await provider._client.aclose()
+        provider._client = httpx.AsyncClient(transport=transport, base_url=provider._base_url)
+        try:
+            async with closing_stream(provider.generate_stream(sample_messages)) as stream:
+                assert (await anext(stream)).content == "Partial"
+                assert provider.active_requests == 1
+            assert body.closed
+            assert provider.active_requests == 0
+        finally:
+            await provider.close()
 
     async def test_active_requests_decrements_on_error(
         self, sample_messages: list[ChatMessage]

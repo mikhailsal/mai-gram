@@ -25,6 +25,7 @@ from telegram.ext import (
     CallbackQueryHandler,
     CommandHandler,
     MessageHandler,
+    TypeHandler,
     filters,
 )
 
@@ -42,6 +43,11 @@ from mai_gram.messenger.telegram_rich_text import (
     extract_selected_quote,
     render_rich_message,
 )
+from mai_gram.messenger.telegram_updates import (
+    StopAwareApplication,
+    StopAwareProcessor,
+    thread_for_chat,
+)
 
 if TYPE_CHECKING:
     import logging
@@ -49,6 +55,7 @@ if TYPE_CHECKING:
 TelegramApplication = Application[Any, Any, Any, Any, Any, Any]
 ReplyMarkup = ReplyKeyboardRemove | InlineKeyboardMarkup | ReplyKeyboardMarkup | None
 TelegramUpdateHandler = Callable[[Update, Any], Coroutine[Any, Any, Any]]
+
 
 _RETRY_AFTER_RE = re.compile(r"retry in (\d+)")
 
@@ -114,10 +121,11 @@ def build_reply_keyboard(
     )
 
 
-def build_application(token: str) -> TelegramApplication:
+def build_application(token: str, *, stop_enabled: bool = False) -> TelegramApplication:
     """Create the Telegram application with resilient network timeouts."""
     return (
         Application.builder()
+        .application_class(StopAwareApplication)
         .token(token)
         .read_timeout(30.0)
         .write_timeout(30.0)
@@ -126,6 +134,7 @@ def build_application(token: str) -> TelegramApplication:
         .get_updates_read_timeout(30.0)
         .get_updates_write_timeout(30.0)
         .get_updates_connect_timeout(15.0)
+        .concurrent_updates(StopAwareProcessor() if stop_enabled else 1)
         .build()
     )
 
@@ -151,8 +160,11 @@ def register_handlers(
     handle_document: TelegramUpdateHandler,
     handle_photo: TelegramUpdateHandler,
     handle_message: TelegramUpdateHandler,
+    handle_stop: TelegramUpdateHandler | None = None,
 ) -> None:
     """Register the active Telegram handlers onto the application."""
+    if handle_stop is not None:
+        app.add_handler(TypeHandler(Update, handle_stop), group=-1)
     for command, handler in command_handlers.items():
         app.add_handler(CommandHandler(command, make_command_wrapper(handler)))
 
@@ -214,6 +226,22 @@ def build_reply_markup(keyboard: Any) -> ReplyMarkup:
     if isinstance(keyboard, list):
         return build_inline_keyboard(keyboard)
     return None
+
+
+async def send_draft_once(bot: Bot, params: dict[str, Any], *, timeout: float) -> bool:
+    """Budget draft latency without swallowing a stop racing with the HTTP response."""
+    task = asyncio.create_task(bot.do_api_request("sendRichMessageDraft", api_kwargs=params))
+    try:
+        done, _ = await asyncio.wait({task}, timeout=timeout)
+        return bool(done) and task.result() is True
+    except (TelegramError, OSError, asyncio.TimeoutError):
+        return False
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        elif not task.cancelled():
+            task.exception()
 
 
 async def send_message_with_retry(
@@ -335,6 +363,7 @@ async def _send_once(
     reply_markup: ReplyMarkup,
     reply_to_message_id: int | None,
 ) -> int:
+    thread = thread_for_chat(bot, message.chat_id)
     if message.photo_path:
         with Path(message.photo_path).open("rb") as photo:
             sent = await bot.send_photo(
@@ -344,6 +373,7 @@ async def _send_once(
                 parse_mode=parse_mode,
                 reply_markup=reply_markup,
                 reply_to_message_id=reply_to_message_id,
+                message_thread_id=thread,
             )
         return int(sent.message_id)
 
@@ -355,6 +385,7 @@ async def _send_once(
             parse_mode=parse_mode,
             reply_markup=reply_markup,
             reply_to_message_id=reply_to_message_id,
+            message_thread_id=thread,
         )
         return int(sent.message_id)
 
@@ -364,6 +395,7 @@ async def _send_once(
         parse_mode=parse_mode,
         reply_markup=reply_markup,
         reply_to_message_id=reply_to_message_id,
+        message_thread_id=thread,
     )
     return int(sent.message_id)
 
