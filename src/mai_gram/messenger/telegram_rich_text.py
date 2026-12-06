@@ -112,6 +112,8 @@ def _render_list(value: object) -> str:
         if content:
             label = fields.get("label")
             marker = label.strip() if isinstance(label, str) and label.strip() else "-"
+            if fields.get("has_checkbox") is True:
+                marker += " [x]" if fields.get("is_checked") is True else " [ ]"
             first, newline, rest = content.partition("\n")
             entries.append(f"{marker} {first}{newline}{indent(rest, ' ' * (len(marker) + 1))}")
     return "\n".join(entries)
@@ -132,7 +134,9 @@ def _render_table(block: Mapping[str, object]) -> str:
         has_text = has_text or any(cell.strip() for cell in cells)
         if with_spans:
             html_cells = "".join(
-                _html_cell(cell, text) for cell, text in zip(row, cells, strict=True)
+                _html_cell(cell, text)
+                for cell, text in zip(row, cells, strict=True)
+                if "text" in cell
             )
             rows.append(f"<tr>{html_cells}</tr>")
         elif cells:

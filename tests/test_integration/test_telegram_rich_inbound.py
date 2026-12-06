@@ -191,16 +191,19 @@ async def test_plain_quote_photo_text_and_command_dispatch_once(conversation: Te
     assert sum(message.startswith("Available commands:") for message in conversation.sent) == 1
 
 
-async def test_merged_table_cells_keep_their_spans(conversation: TelegramConversation):
+async def test_merged_table_keeps_spans_and_distinguishes_empty_cells(
+    conversation: TelegramConversation,
+):
     table = {
         "type": "table",
         "cells": [
             [
                 {"text": "Category", "is_header": True},
                 {"text": "Cost", "colspan": 2, "is_header": True},
+                {},
             ],
             [{"text": "Travel & meals", "rowspan": 2}, {"text": "12"}, {"text": "10"}],
-            [{"text": "22"}, {"text": "20"}],
+            [{}, {"text": ""}, {"text": "20"}],
         ],
     }
     await conversation.receive(_message(1, rich_message={"blocks": [table]}))
@@ -208,10 +211,28 @@ async def test_merged_table_cells_keep_their_spans(conversation: TelegramConvers
     text = (
         '<table>\n<tr><th>Category</th><th colspan="2">Cost</th></tr>\n'
         '<tr><td rowspan="2">Travel &amp; meals</td><td>12</td><td>10</td></tr>\n'
-        "<tr><td>22</td><td>20</td></tr>\n</table>"
+        "<tr><td></td><td>20</td></tr>\n</table>"
     )
     assert len(conversation.prompts) == 1
     assert conversation.prompts[0][-1].content == text
+    assert await conversation.stored_user_turns() == [text]
+
+
+async def test_rich_list_keeps_checkbox_state(conversation: TelegramConversation):
+    item = {"has_checkbox": True, "blocks": [{"type": "paragraph", "text": "Review totals"}]}
+    ordinary_item = {"label": "3.", "blocks": [{"type": "paragraph", "text": "Send report"}]}
+    rich_message = {
+        "blocks": [
+            {
+                "type": "list",
+                "items": [{**item, "is_checked": True}, item, ordinary_item],
+            }
+        ]
+    }
+    await conversation.receive(_message(1, rich_message=rich_message))
+
+    text = "- [x] Review totals\n- [ ] Review totals\n3. Send report"
+    assert [prompt[-1].content for prompt in conversation.prompts] == [text]
     assert await conversation.stored_user_turns() == [text]
 
 
