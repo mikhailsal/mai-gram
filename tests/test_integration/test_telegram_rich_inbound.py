@@ -38,6 +38,7 @@ TABLE = {
         [{"text": "Item", "is_header": True}, {"text": "Total", "is_header": True}],
         [{"text": "Tickets"}, {"text": CELL}],
         [{"text": "Fees | tax"}, {"text": "3 ₽\n(estimate)"}],
+        [{}, {"text": "Subtotal"}, {"text": ""}],
     ],
 }
 PHOTO = {"file_id": "photo", "file_unique_id": "unique", "width": 1, "height": 1}
@@ -159,11 +160,32 @@ async def test_rich_table_and_selected_cell_reach_the_model(conversation: Telegr
     original, followup = [prompt[-1].content for prompt in conversation.prompts]
     assert original == (
         "## Expenses\n\nTotal for May\n\n"
-        "| Item | Total |\n| Tickets | 42 ₽ |\n| Fees \\| tax | 3 ₽ <br> (estimate) |\n\n"
+        "| Item | Total |\n| Tickets | 42 ₽ |\n| Fees \\| tax | 3 ₽ <br> (estimate) |\n"
+        "| Subtotal |  |\n\n"
         "1. Check\n\n```python\nif total:\n    print(total)\n```"
     )
     assert followup == "Quoted message:\n> 42 ₽\n\nWhat does this value mean?"
     assert await conversation.stored_user_turns() == [original, followup]
+
+
+async def test_rich_quote_keeps_boundaries_between_texts(conversation: TelegramConversation):
+    await conversation.receive(
+        _message(
+            1,
+            text="Which amounts are these?",
+            reply_to_message=_message(30, rich_message={"blocks": [TABLE]}),
+            quote={
+                "text": "",
+                "rich_texts": [[{"type": "bold", "text": "42"}, " ₽"], "Fees | tax"],
+                "position": 19,
+                "is_manual": True,
+            },
+        )
+    )
+
+    text = "Quoted message:\n> 42 ₽\n> Fees | tax\n\nWhich amounts are these?"
+    assert [prompt[-1].content for prompt in conversation.prompts] == [text]
+    assert await conversation.stored_user_turns() == [text]
 
 
 async def test_plain_quote_photo_text_and_command_dispatch_once(conversation: TelegramConversation):
@@ -221,17 +243,22 @@ async def test_merged_table_keeps_spans_and_distinguishes_empty_cells(
 async def test_rich_list_keeps_checkbox_state(conversation: TelegramConversation):
     item = {"has_checkbox": True, "blocks": [{"type": "paragraph", "text": "Review totals"}]}
     ordinary_item = {"label": "3.", "blocks": [{"type": "paragraph", "text": "Send report"}]}
+    checkbox_only = {
+        "has_checkbox": True,
+        "is_checked": True,
+        "blocks": [{"type": "anchor", "name": "report"}],
+    }
     rich_message = {
         "blocks": [
             {
                 "type": "list",
-                "items": [{**item, "is_checked": True}, item, ordinary_item],
+                "items": [{**item, "is_checked": True}, item, ordinary_item, checkbox_only],
             }
         ]
     }
     await conversation.receive(_message(1, rich_message=rich_message))
 
-    text = "- [x] Review totals\n- [ ] Review totals\n3. Send report"
+    text = "- [x] Review totals\n- [ ] Review totals\n3. Send report\n- [x]"
     assert [prompt[-1].content for prompt in conversation.prompts] == [text]
     assert await conversation.stored_user_turns() == [text]
 

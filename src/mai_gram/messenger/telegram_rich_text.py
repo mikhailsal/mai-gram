@@ -36,7 +36,8 @@ def extract_selected_quote(message: Message) -> str:
     if quote is None:
         return ""
     rich_texts = getattr(quote, "rich_texts", None) or quote.api_kwargs.get("rich_texts")
-    rich_text = _inline_text(rich_texts)
+    # The outer array separates quoted blocks or cells. Nested arrays join inline runs.
+    rich_text = "\n".join(_inline_text(part) for part in _items(rich_texts))
     return rich_text if rich_text.strip() else quote.text
 
 
@@ -109,19 +110,23 @@ def _render_list(value: object) -> str:
     for item in _items(value):
         fields = _fields(item)
         content = _render_blocks(fields.get("blocks"))
+        has_checkbox = fields.get("has_checkbox") is True
+        if not content and not has_checkbox:
+            continue
+        label = fields.get("label")
+        marker = label.strip() if isinstance(label, str) and label.strip() else "-"
+        if has_checkbox:
+            marker += " [x]" if fields.get("is_checked") is True else " [ ]"
         if content:
-            label = fields.get("label")
-            marker = label.strip() if isinstance(label, str) and label.strip() else "-"
-            if fields.get("has_checkbox") is True:
-                marker += " [x]" if fields.get("is_checked") is True else " [ ]"
             first, newline, rest = content.partition("\n")
-            entries.append(f"{marker} {first}{newline}{indent(rest, ' ' * (len(marker) + 1))}")
+            content = f" {first}{newline}{indent(rest, ' ' * (len(marker) + 1))}"
+        entries.append(f"{marker}{content}")
     return "\n".join(entries)
 
 
 def _render_table(block: Mapping[str, object]) -> str:
     cell_rows = [
-        [_fields(cell) for cell in row]
+        [cell for item in row if "text" in (cell := _fields(item))]
         for row in _items(block.get("cells"))
         if isinstance(row, (list, tuple))
     ]
@@ -134,9 +139,7 @@ def _render_table(block: Mapping[str, object]) -> str:
         has_text = has_text or any(cell.strip() for cell in cells)
         if with_spans:
             html_cells = "".join(
-                _html_cell(cell, text)
-                for cell, text in zip(row, cells, strict=True)
-                if "text" in cell
+                _html_cell(cell, text) for cell, text in zip(row, cells, strict=True)
             )
             rows.append(f"<tr>{html_cells}</tr>")
         elif cells:
