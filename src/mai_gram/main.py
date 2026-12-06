@@ -152,8 +152,10 @@ async def _start_messengers(runtime: AppRuntime, bot_tokens: list[str]) -> None:
     bot_configs = settings.get_bot_configs()
 
     for i, token in enumerate(bot_tokens, start=1):
-        messenger = TelegramMessenger(token)
         bot_config = settings.get_bot_config_by_token(token) if bot_configs else None
+        messenger = TelegramMessenger(
+            token, rich_drafts_enabled=bool(bot_config and bot_config.rich_drafts)
+        )
 
         build_bot_handler(
             messenger,

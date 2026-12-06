@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from itertools import count
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -17,7 +18,7 @@ from mai_gram.bot.handler import BotHandler
 from mai_gram.db.database import close_db, get_session, init_db
 from mai_gram.db.migrations import run_migrations
 from mai_gram.db.models import Chat, Message
-from mai_gram.llm.provider import StreamChunk
+from mai_gram.llm.provider import LLMProviderError, StreamChunk
 from mai_gram.messenger.telegram import TelegramMessenger
 from mai_gram.messenger.telegram_support import build_application
 
@@ -55,6 +56,14 @@ class TelegramConversation:
         self.prompts: list[list[ChatMessage]] = []
         self.download = AsyncMock(return_value=b"photo bytes")
         self.sent_ids = count(1000)
+        self.drafts: list[dict[str, Any]] = []
+        self.deliveries: list[str] = []
+        self.final_params: list[dict[str, Any]] = []
+        self.reject_drafts = False
+        self.now = 10.0
+        self.chunks: list[tuple[float, StreamChunk | LLMProviderError]] = [
+            (0, StreamChunk(content="Offline answer.", finish_reason="stop"))
+        ]
 
     async def telegram_response(self, url: str, **kwargs: Any) -> tuple[int, bytes]:
         match url.rsplit("/", 1)[-1]:
@@ -62,8 +71,17 @@ class TelegramConversation:
                 result = BOT
             case "sendChatAction" | "setMyCommands":
                 result = True
+            case "sendRichMessageDraft":
+                self.drafts.append(kwargs["request_data"].parameters)
+                self.deliveries.append("draft")
+                if self.reject_drafts:
+                    return 400, b'{"ok":false,"error_code":400,"description":"Bad Request"}'
+                result = True
             case "sendMessage":
-                text = kwargs["request_data"].parameters["text"]
+                params = kwargs["request_data"].parameters
+                self.final_params.append(params)
+                self.deliveries.append("message")
+                text = params["text"]
                 self.sent.append(text)
                 result = _message(next(self.sent_ids), text=text)
             case "editMessageText":
@@ -75,7 +93,11 @@ class TelegramConversation:
 
     async def generate(self, messages: list[ChatMessage], **_: Any):
         self.prompts.append(messages)
-        yield StreamChunk(content="Offline answer.", finish_reason="stop")
+        for delay, chunk in self.chunks:
+            self.now += delay
+            if isinstance(chunk, LLMProviderError):
+                raise chunk
+            yield chunk
 
     async def receive(self, payload: dict[str, Any]) -> None:
         update = Update.de_json(
@@ -85,23 +107,30 @@ class TelegramConversation:
         await self.app.process_update(update)
 
     async def stored_user_turns(self) -> list[str]:
+        return await self.stored_turns("user")
+
+    async def stored_turns(self, role: str) -> list[str]:
         async with get_session() as session:
             return list(
                 await session.scalars(
                     select(Message.content)
-                    .where(Message.chat_id == CHAT_ID, Message.role == "user")
+                    .where(Message.chat_id == CHAT_ID, Message.role == role)
                     .order_by(Message.id)
                 )
             )
 
 
 @pytest.fixture
-async def conversation(tmp_path, monkeypatch):
+async def conversation(tmp_path, monkeypatch, request):
     app = build_application("123:offline")
     flow = TelegramConversation(app)
+    template = getattr(request, "param", None)
     monkeypatch.setattr("mai_gram.messenger.telegram.build_application", lambda _token: app)
     monkeypatch.setattr(Updater, "start_polling", AsyncMock())
     monkeypatch.setattr(HTTPXRequest, "do_request", flow.telegram_response)
+    monkeypatch.setattr(
+        "mai_gram.bot.stream_display.time", SimpleNamespace(monotonic=lambda: flow.now)
+    )
 
     engine = await init_db(f"sqlite+aiosqlite:///{tmp_path / 'inbound.db'}")
     await run_migrations(engine)
@@ -114,10 +143,15 @@ async def conversation(tmp_path, monkeypatch):
                 llm_model="test/model",
                 system_prompt="Offline test assistant.",
                 send_datetime=False,
+                show_reasoning=False,
+                response_template=template or "empty",
+                hidden_template_fields='["thought"]',
             )
         )
 
-    messenger = TelegramMessenger("123:offline", bot_id="audit_bot")
+    messenger = TelegramMessenger(
+        "123:offline", bot_id="audit_bot", rich_drafts_enabled=template is not None
+    )
     monkeypatch.setattr(messenger, "download_file", flow.download)
     provider = MagicMock(count_tokens=AsyncMock(return_value=0), generate_stream=flow.generate)
     BotHandler(messenger, provider, test_mode=True, memory_data_dir=str(tmp_path))
@@ -276,3 +310,70 @@ async def test_unsupported_rich_message_gets_feedback(conversation: TelegramConv
     ]
     assert conversation.prompts == []
     assert await conversation.stored_user_turns() == []
+
+
+@pytest.mark.parametrize("conversation", ["xml"], indirect=True)
+async def test_rich_drafts_keep_formatting_and_hide_reasoning(conversation: TelegramConversation):
+    table = "| Item | Total |\n| --- | --- |\n| Train | 42 |"
+    code = "\n\n```python\nif total < 50:\n    print(total)"
+    conversation.chunks = [
+        (0, StreamChunk(content="<thought>Hidden template", reasoning="Hidden native reasoning")),
+        (0, StreamChunk(content=" reasoning.</thought><content>" + table)),
+        (0.2, StreamChunk(content="\n")),
+        (1.0, StreamChunk(content=code)),
+        (0.1, StreamChunk(content="\n```</content>", finish_reason="stop")),
+    ]
+    await conversation.receive(_message(1, text="Show me the totals"))
+
+    assert conversation.deliveries == ["draft", "draft", "message"]
+    first, second = conversation.drafts
+    assert first["draft_id"] == second["draft_id"]
+    assert first["draft_id"] > 0
+    assert first["rich_message"]["markdown"] == table
+    assert second["rich_message"]["markdown"] == table + "\n" + code + "\n```"
+    assert "Hidden" not in conversation.sent[0]
+    assert len(await conversation.stored_turns("assistant")) == 1
+    buttons = conversation.final_params[0]["reply_markup"]["inline_keyboard"]
+    assert {button["callback_data"].split(":")[0] for button in buttons[0]} == {"cut", "regen"}
+
+
+@pytest.mark.parametrize("conversation", ["empty"], indirect=True)
+async def test_rich_draft_rejection_allows_one_final_answer(conversation: TelegramConversation):
+    conversation.reject_drafts = True
+    conversation.chunks = [
+        (0, StreamChunk(content="The first part.")),
+        (2.0, StreamChunk(content=" The last part.", finish_reason="stop")),
+    ]
+    await conversation.receive(_message(1, text="What happened?"))
+
+    assert conversation.deliveries == ["draft", "message"]
+    assert conversation.sent == ["The first part. The last part.\n\n0/0 tokens"]
+    assert await conversation.stored_turns("assistant") == ["The first part. The last part."]
+
+
+@pytest.mark.parametrize("conversation", ["json"], indirect=True)
+async def test_rich_draft_does_not_expose_nested_json_content(conversation: TelegramConversation):
+    conversation.chunks = [
+        (0, StreamChunk(content='{"thought":"Private","metadata":{"content":"Private nested"}')),
+        (2.0, StreamChunk(content=',"content":"Public answer"}', finish_reason="stop")),
+    ]
+    await conversation.receive(_message(1, text="Show the answer"))
+
+    assert conversation.deliveries == ["draft", "message"]
+    assert conversation.drafts[0]["rich_message"]["markdown"] == "Public answer"
+    assert "Private" not in conversation.sent[0]
+
+
+@pytest.mark.parametrize("conversation", ["empty"], indirect=True)
+async def test_provider_failure_after_a_rich_draft_sends_only_the_error(
+    conversation: TelegramConversation,
+):
+    conversation.chunks = [
+        (0, StreamChunk(content="Partial answer")),
+        (2.0, LLMProviderError("Provider unavailable")),
+    ]
+    await conversation.receive(_message(1, text="Can you answer?"))
+
+    assert conversation.deliveries == ["draft", "message"]
+    assert "Partial answer" not in conversation.sent[0]
+    assert await conversation.stored_turns("assistant") == []

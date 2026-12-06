@@ -763,6 +763,7 @@ class TestBotsConfigLoader:
                     "token = 'tok-a'",
                     "allowed_users = [111, 222]",
                     "custom_model_allowed_users = [111]",
+                    "rich_drafts = true",
                     "",
                     "[[bots]]",
                     "token = 'tok-b'",
@@ -775,8 +776,10 @@ class TestBotsConfigLoader:
         configs = BotsConfigLoader(str(bots_path)).get_bot_configs()
 
         assert configs[0].custom_model_allowed_users == [111]
+        assert configs[0].rich_drafts is True
         # Omitted field defaults to None (feature disabled for that bot).
         assert configs[1].custom_model_allowed_users is None
+        assert configs[1].rich_drafts is False
 
 
 # ── PromptConfigLoader ───────────────────────────────────────────────

@@ -51,6 +51,7 @@ class BotConfig:
     show_buttons: bool | None = None
     show_usage: bool | None = None
     show_tool_calls: bool | None = None
+    rich_drafts: bool = False
 
     @property
     def buttons_enabled(self) -> bool:
@@ -312,6 +313,7 @@ class BotsConfigLoader:
                         show_buttons=entry.get("show_buttons"),
                         show_usage=entry.get("show_usage"),
                         show_tool_calls=entry.get("show_tool_calls"),
+                        rich_drafts=entry.get("rich_drafts") is True,
                     )
                 )
             self._cache = configs

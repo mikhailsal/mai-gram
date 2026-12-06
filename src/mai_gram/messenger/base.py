@@ -267,6 +267,14 @@ class Messenger(ABC):
             The chat to show the indicator in.
         """
 
+    def supports_rich_drafts(self, chat_id: str) -> bool:
+        """Return whether this chat can receive temporary rich drafts."""
+        return False
+
+    async def send_rich_draft(self, chat_id: str, draft_id: int, markdown: str) -> bool:
+        """Send or update a temporary rich draft and return whether it was accepted."""
+        return False
+
     @abstractmethod
     def register_message_handler(self, handler: MessageHandler) -> None:
         """Register a handler for incoming messages.

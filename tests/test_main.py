@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 from mai_gram import main
+from mai_gram.config import BotConfig
 
 
 class FakeSettings:
@@ -47,8 +48,8 @@ class FakeSettings:
     def get_bot_configs(self) -> list[object]:
         return [object()] if self._bot_tokens else []
 
-    def get_bot_config_by_token(self, token: str) -> str:
-        return f"config:{token}"
+    def get_bot_config_by_token(self, token: str) -> BotConfig:
+        return BotConfig(token=token, rich_drafts=token in self._bot_tokens[1:])
 
     def refresh_models_config(self) -> None:
         return None
@@ -82,8 +83,9 @@ class FakePool:
 
 
 class FakeMessenger:
-    def __init__(self, token: str) -> None:
+    def __init__(self, token: str, *, rich_drafts_enabled: bool = False) -> None:
         self.token = token
+        self.rich_drafts_enabled = rich_drafts_enabled
         self.bot_id = f"bot-{token[-4:]}"
         self.start_calls = 0
         self.stop_calls = 0
@@ -240,7 +242,7 @@ async def test_start_messengers_without_bot_config(monkeypatch) -> None:
             base_url="https://openrouter.example/v1",
         ),
     )
-    created_handlers: list[str | None] = []
+    created_handlers: list[BotConfig | None] = []
 
     monkeypatch.setattr(main, "TelegramMessenger", FakeMessenger)
     monkeypatch.setattr(
@@ -253,6 +255,7 @@ async def test_start_messengers_without_bot_config(monkeypatch) -> None:
 
     assert created_handlers == [None]
     assert [messenger.token for messenger in runtime.messengers] == ["token-1"]
+    assert not runtime.messengers[0].rich_drafts_enabled
 
 
 async def test_startup_initializes_runtime_and_shutdown_cleans_resources(monkeypatch) -> None:
@@ -260,7 +263,7 @@ async def test_startup_initializes_runtime_and_shutdown_cleans_resources(monkeyp
         ["token-1", "token-2"], external_mcp_config={"wiki": {"url": "http://mcp"}}
     )
     runtime = main.AppRuntime()
-    created_handlers: list[str | None] = []
+    created_handlers: list[BotConfig | None] = []
     close_db_calls = 0
     release_pid_calls = 0
 
@@ -316,7 +319,10 @@ async def test_startup_initializes_runtime_and_shutdown_cleans_resources(monkeyp
     assert runtime.external_mcp_pool is not None
     assert [messenger.token for messenger in runtime.messengers] == ["token-1", "token-2"]
     assert [messenger.start_calls for messenger in runtime.messengers] == [1, 1]
-    assert created_handlers == ["config:token-1", "config:token-2"]
+    assert created_handlers == [
+        settings.get_bot_config_by_token(token) for token in settings.get_all_bot_tokens()
+    ]
+    assert [messenger.rich_drafts_enabled for messenger in runtime.messengers] == [False, True]
     assert runtime.config_watcher_task is not None
 
     await main.shutdown(runtime)

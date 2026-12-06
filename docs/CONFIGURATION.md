@@ -37,6 +37,13 @@ are ignored. See `README.md` for the full format.
 directory is bind-mounted, so editing it on the server takes effect with a
 `docker compose restart mai-gram` — no image rebuild required.
 
+Set `rich_drafts = true` in a test bot's `[[bots]]` entry to try formatted
+answer previews in private chats. The preview shows the template's visible
+answer field or the plain answer. JSON templates wait for a complete object.
+The bot sends a normal final message with
+the usual history controls. The setting defaults to `false`. Groups and bots
+with private topic mode use ordinary delivery.
+
 ## Data Directory Layout
 
 The `MEMORY_DATA_DIR` (default `./data`) contains all per-companion
