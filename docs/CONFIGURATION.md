@@ -38,11 +38,17 @@ directory is bind-mounted, so editing it on the server takes effect with a
 `docker compose restart mai-gram` — no image rebuild required.
 
 Set `rich_drafts = true` in a test bot's `[[bots]]` entry to try formatted
-answer previews in private chats. The preview shows the template's visible
-answer field or the plain answer. JSON templates wait for a complete object.
-Raw HTML and Markdown media syntax use ordinary final delivery. Permanent
-messages include the usual history controls. The setting defaults to `false`.
-Groups and bots with private topic mode use ordinary delivery.
+previews and rich final answers in private chats. The preview shows the
+template's visible answer field or the plain answer. JSON templates wait for
+a complete object. Permanent rich replies include the usual history controls.
+Cut confirms the change in a separate message so the rich reply keeps its
+formatting and buttons.
+
+The setting defaults to `false`. Groups, private topic mode, unsupported
+formatting such as raw HTML or Markdown media, and answers with visible
+reasoning or auxiliary template sections use ordinary final delivery. An
+explicit rejection also uses ordinary delivery. If Telegram may have accepted
+the final send before the connection failed, the bot does not send it again.
 
 ## Data Directory Layout
 

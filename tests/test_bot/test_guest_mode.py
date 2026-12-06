@@ -235,6 +235,7 @@ async def test_executor_hides_buttons_and_usage_when_disabled() -> None:
         response_reasoning="",
         show_reasoning=False,
         keyboard=None,
+        allow_rich=False,
     )
     messenger.build_inline_keyboard.assert_not_called()
     renderer._format_usage_footer.assert_not_called()

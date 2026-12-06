@@ -19,12 +19,12 @@ class RichMessageFilter(MessageFilter):
     """Match rich messages even when Telegram supplies no text or caption."""
 
     def filter(self, message: Message) -> bool:
-        return _rich_message(message) is not None
+        return get_rich_message(message) is not None
 
 
 def render_rich_message(message: Message) -> str | None:
     """Render supported blocks in order, returning None for ordinary messages."""
-    rich_message = _rich_message(message)
+    rich_message = get_rich_message(message)
     if rich_message is None:
         return None
     return _render_blocks(_fields(rich_message).get("blocks"))
@@ -41,7 +41,8 @@ def extract_selected_quote(message: Message) -> str:
     return rich_text if rich_text.strip() else quote.text
 
 
-def _rich_message(message: Message) -> object:
+def get_rich_message(message: object) -> object:
+    """Read rich content from both typed and older Telegram SDKs."""
     # PTB keeps Bot API fields it does not yet model in api_kwargs.
     return getattr(message, "rich_message", None) or _fields(
         getattr(message, "api_kwargs", None)

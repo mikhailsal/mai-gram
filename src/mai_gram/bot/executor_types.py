@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Protocol
 
 if TYPE_CHECKING:
@@ -69,6 +69,7 @@ class ResponseDelivery:
 
     sent_message_ids: list[str]
     content_delivered: bool = False
+    delivery_uncertain: bool = False
 
 
 @dataclass(slots=True)
@@ -105,6 +106,7 @@ class StreamOutcome:
     cost: float | None
     is_byok: bool
     finish_reason: str | None = None
+    allow_rich: bool = False
 
 
 class ConversationRenderer(Protocol):
@@ -166,22 +168,13 @@ class ConversationRenderer(Protocol):
         response_reasoning: str | None = None,
         show_reasoning: bool = False,
         keyboard: object = None,
+        allow_rich: bool = False,
     ) -> ResponseDelivery: ...
 
 
 def replace_response_text(outcome: StreamOutcome, new_text: str) -> StreamOutcome:
     """Return a copy of *outcome* with response_text replaced."""
-    return StreamOutcome(
-        response_text=new_text,
-        response_reasoning=outcome.response_reasoning,
-        placeholder_msg_id=outcome.placeholder_msg_id,
-        committed_content_offset=outcome.committed_content_offset,
-        reasoning_committed=outcome.reasoning_committed,
-        usage=outcome.usage,
-        cost=outcome.cost,
-        is_byok=outcome.is_byok,
-        finish_reason=outcome.finish_reason,
-    )
+    return replace(outcome, response_text=new_text)
 
 
 def parse_hidden_fields(hidden_json: str | None) -> set[str]:

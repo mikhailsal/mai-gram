@@ -23,10 +23,13 @@ Keep `python-telegram-bot>=21.0`. TG-3 reads rich input from Telegram update fie
 | **TG-4 · Publish and edit rich replies** | PTB 22.8 lacks `Bot.send_rich_message` and a typed `rich_message` parameter on `Bot.edit_message_text`. Raw `sendRichMessage` and `editMessageText` requests serialized Markdown and an inline keyboard with the expected IDs. Their mock responses decoded to `Message` objects with the returned ID and raw rich content. PTB emitted a warning recommending its typed edit method, whose signature requires `text`. The rich-only callback reached the app with its keyboard, but the existing restoration returned an empty body. Ordinary send and edit succeeded through the adapter. | Verify that cut, cancel and regen preserve content and controls on a published rich message. Verify one permanent reply and its recorded ID, including after ambiguous final-send timeouts. [sendRichMessage](https://core.telegram.org/bots/api#sendrichmessage) · [editMessageText](https://core.telegram.org/bots/api#editmessagetext) |
 | **TG-5 · Stop generation** | PTB 22.8 has no `MessageGenerationStopped`, typed `Update.stopped_message_generation`, or matching entry in `Update.ALL_TYPES`. Explicit `allowed_updates` serialized successfully. PTB stored the mock stop update under `Update.api_kwargs` with its chat, optional thread and draft ID. Both `effective_chat` and `effective_message` were empty. A diagnostic `TypeHandler(Update, ...)` received the raw stop via `Application.process_update`. Production polling omits an explicit allowed_updates list; the probe supplied it separately. The adapter has no stop handler, and its builder uses the default single-update processing slot. | Verify delivery from a real client and route the stop while generation is active. Enable `can_stop` only after cancellation reaches the provider and the stop/publication race preserves the correct history. [MessageGenerationStopped](https://core.telegram.org/bots/api#messagegenerationstopped) · [Update](https://core.telegram.org/bots/api#update) |
 
-The TG-4 preview is available behind the per-bot `rich_drafts` setting.
+TG-4 previews and final rich replies use the per-bot `rich_drafts` setting.
 Offline Telegram updates verify stable draft IDs, hidden reasoning, table and
-code formatting, rejection handling, and the normal final message. Rich final
-publication and dismissal timing in a Telegram client still need verification.
+code formatting, history callbacks on published replies, and ordinary fallback
+after explicit rejection. A final-send timeout leaves delivery unconfirmed
+without another publication attempt. For a regeneration, history is replaced
+only when Telegram returns a message ID. Draft dismissal timing in a live
+Telegram client still needs verification.
 
 ## Documented chat scope and limits
 

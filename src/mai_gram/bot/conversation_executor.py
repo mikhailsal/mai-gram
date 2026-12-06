@@ -10,6 +10,7 @@ from mai_gram.bot.executor_types import (
     AssistantTurnRequest,
     AssistantTurnResult,
     ConversationRenderer,
+    ResponseDelivery,
     StreamOutcome,
     StreamState,
     build_structured_parts,
@@ -139,17 +140,18 @@ class ConversationExecutor:
         template: ResponseTemplate,
     ) -> AssistantTurnResult:
         persist = request.persist_generated
-        delivered = await self._finalize_response(
+        delivery = await self._finalize_response(
             request, sent_msg_ids, outcome, saved_msg.history_ref, parsed=parsed, template=template
         )
-        if persist is not None and not delivered:
+        if persist is not None and not delivery.content_delivered:
             await self._discard_delivery(request.telegram_chat_id, sent_msg_ids)
-            await self._deliver_error(
-                request,
-                sent_msg_ids,
-                "Could not deliver the regenerated response.",
-                request.retry_ref,
-            )
+            if not delivery.delivery_uncertain:
+                await self._deliver_error(
+                    request,
+                    sent_msg_ids,
+                    "Could not deliver the regenerated response.",
+                    request.retry_ref,
+                )
             return AssistantTurnResult(sent_message_ids=sent_msg_ids)
         if persist is not None:
             sent_msg_ids = list(dict.fromkeys(sent_msg_ids))
@@ -313,8 +315,7 @@ class ConversationExecutor:
             on_tool_result=on_tool_result_display,
         ):
             if chunk.usage is not None:
-                stream_usage = chunk.usage
-                stream_cost = chunk.cost
+                stream_usage, stream_cost = chunk.usage, chunk.cost
                 stream_is_byok = chunk.is_byok
             if chunk.finish_reason:
                 stream_finish_reason = chunk.finish_reason
@@ -345,6 +346,7 @@ class ConversationExecutor:
             cost=stream_cost,
             is_byok=stream_is_byok,
             finish_reason=stream_finish_reason,
+            allow_rich=draft is not None and not draft.rejected,
         )
 
     async def _deliver_error(
@@ -373,7 +375,7 @@ class ConversationExecutor:
         *,
         parsed: ParsedResponse | None = None,
         template: ResponseTemplate | None = None,
-    ) -> bool:
+    ) -> ResponseDelivery:
         kb = (
             self._messenger.build_inline_keyboard(history_buttons(history_ref))
             if self._show_buttons
@@ -388,7 +390,7 @@ class ConversationExecutor:
             template is not None
             and parsed is not None
             and template.name != "empty"
-            and len(parsed.fields) > 1
+            and (outcome.allow_rich or len(parsed.fields) > 1)
         ):
             return await self._finalize_structured(
                 request,
@@ -408,9 +410,10 @@ class ConversationExecutor:
             response_reasoning=outcome.response_reasoning,
             show_reasoning=request.show_reasoning,
             keyboard=kb,
+            allow_rich=outcome.allow_rich,
         )
         sent_msg_ids.extend(delivery.sent_message_ids)
-        return delivery.content_delivered
+        return delivery
 
     async def _finalize_with_placeholder(
         self,
@@ -419,7 +422,7 @@ class ConversationExecutor:
         outcome: StreamOutcome,
         footer: str,
         kb: object,
-    ) -> bool:
+    ) -> ResponseDelivery:
         remaining = outcome.response_text[outcome.committed_content_offset :]
         text = remaining + (f"\n\n{footer}" if footer else "")
         header = self._final_header_html(request, outcome)
@@ -432,7 +435,9 @@ class ConversationExecutor:
         )
         sent_msg_ids.extend(delivery.sent_message_ids)
         sent_msg_ids.append(outcome.placeholder_msg_id)  # type: ignore[arg-type]
-        return bool(remaining.strip()) and delivery.content_delivered
+        return ResponseDelivery(
+            delivery.sent_message_ids, bool(remaining.strip()) and delivery.content_delivered
+        )
 
     async def _finalize_structured(
         self,
@@ -444,34 +449,15 @@ class ConversationExecutor:
         template: ResponseTemplate,
         usage_footer: str,
         keyboard: object,
-    ) -> bool:
+    ) -> ResponseDelivery:
         hidden = parse_hidden_fields(request.chat.hidden_template_fields)
         header_html, content_text = build_structured_parts(template, parsed, hidden)
         if outcome.placeholder_msg_id:
             sent_msg_ids.append(outcome.placeholder_msg_id)
         if not content_text:
-            return False
+            return ResponseDelivery([])
         if usage_footer:
             content_text += f"\n\n{usage_footer}"
-        return await self._send_structured(
-            request,
-            sent_msg_ids,
-            outcome,
-            header_html=header_html,
-            content_text=content_text,
-            keyboard=keyboard,
-        )
-
-    async def _send_structured(
-        self,
-        request: AssistantTurnRequest,
-        sent_msg_ids: list[str],
-        outcome: StreamOutcome,
-        *,
-        header_html: str,
-        content_text: str,
-        keyboard: object,
-    ) -> bool:
         if outcome.placeholder_msg_id:
             delivery = await self._renderer._finalize_placeholder(
                 request.telegram_chat_id,
@@ -485,6 +471,7 @@ class ConversationExecutor:
                 request.telegram_chat_id,
                 response_text=content_text,
                 keyboard=keyboard,
+                allow_rich=outcome.allow_rich and not header_html,
             )
             if header_html and delivery.sent_message_ids:
                 r = await self._messenger.send_message(
@@ -497,4 +484,4 @@ class ConversationExecutor:
                 if r.success and r.message_id:
                     sent_msg_ids.append(r.message_id)
         sent_msg_ids.extend(delivery.sent_message_ids)
-        return delivery.content_delivered
+        return delivery

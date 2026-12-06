@@ -8,6 +8,7 @@ import re
 from typing import TYPE_CHECKING
 
 from mai_gram.bot.executor_types import ResponseDelivery
+from mai_gram.core.md_to_telegram_rich import prepare_draft_markdown
 from mai_gram.llm.provider import (
     LLMAuthenticationError,
     LLMContextLengthError,
@@ -443,6 +444,7 @@ class ResponseRenderer:
         response_reasoning: str | None = None,
         show_reasoning: bool = False,
         keyboard: object = None,
+        allow_rich: bool = False,
     ) -> ResponseDelivery:
         """Deliver the final response and report acceptance of answer content."""
         if not response_text or not response_text.strip():
@@ -454,12 +456,13 @@ class ResponseRenderer:
         if show_reasoning and response_reasoning and response_reasoning.strip():
             header_html = format_reasoning_html(response_reasoning, expandable=True)
 
-        delivery = await self._send_long_message(
-            chat_id,
-            response_text,
-            header_html=header_html,
-            keyboard=keyboard,
-        )
+        delivery = None
+        if allow_rich and not header_html:
+            delivery = await self._deliver_rich_response(chat_id, response_text, keyboard)
+        if delivery is None:
+            delivery = await self._send_long_message(
+                chat_id, response_text, header_html=header_html, keyboard=keyboard
+            )
         self._message_logger.log_outgoing(
             chat_id,
             response_text,
@@ -467,3 +470,18 @@ class ResponseRenderer:
             message_id=delivery.sent_message_ids[-1] if delivery.sent_message_ids else None,
         )
         return delivery
+
+    async def _deliver_rich_response(
+        self, chat_id: str, text: str, keyboard: object
+    ) -> ResponseDelivery | None:
+        markdown = prepare_draft_markdown(text)
+        if markdown is None:
+            return None
+        result = await self._messenger.send_rich_message(
+            OutgoingMessage(text=markdown, chat_id=chat_id, keyboard=keyboard)
+        )
+        if result is None:
+            return None
+        if result.success and result.message_id:
+            return ResponseDelivery([result.message_id], True)
+        return ResponseDelivery([], delivery_uncertain=True)

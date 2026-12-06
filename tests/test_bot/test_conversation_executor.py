@@ -538,6 +538,7 @@ class TestConversationExecutor:
             response_reasoning=None,
             show_reasoning=False,
             keyboard=messenger.build_inline_keyboard.return_value,
+            allow_rich=False,
         )
         messenger.build_inline_keyboard.assert_called_once()
         assert sent_msg_ids == ["final-id"]

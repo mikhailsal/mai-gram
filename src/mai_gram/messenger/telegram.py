@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from telegram.constants import ChatAction
-from telegram.error import TelegramError
+from telegram.error import BadRequest, EndPointNotFound, TelegramError
 
 from mai_gram.messenger.base import (
     CallbackSourceMessage,
@@ -25,6 +25,7 @@ from mai_gram.messenger.base import (
     OutgoingMessage,
     SendResult,
 )
+from mai_gram.messenger.telegram_rich_text import get_rich_message
 from mai_gram.messenger.telegram_support import (
     build_application,
     build_inline_keyboard,
@@ -73,7 +74,7 @@ class TelegramMessenger(Messenger):
         Used to distinguish companions created via different bots.
         If not provided, it will be resolved from the Telegram API on start.
     rich_drafts_enabled:
-        Allow temporary rich drafts in eligible private chats.
+        Allow rich drafts and final answers in eligible private chats.
     """
 
     def __init__(self, token: str, *, bot_id: str = "", rich_drafts_enabled: bool = False) -> None:
@@ -273,6 +274,33 @@ class TelegramMessenger(Messenger):
             return False
         return result is True
 
+    async def send_rich_message(self, message: OutgoingMessage) -> SendResult | None:
+        """Use ordinary delivery only when this rich send could not have succeeded."""
+        if not self.supports_rich_drafts(message.chat_id):
+            return None
+        if not 0 < len(message.text) <= _RICH_MESSAGE_MAX_LENGTH:
+            return None
+        params: dict[str, Any] = {
+            "chat_id": int(message.chat_id),
+            "rich_message": {"markdown": message.text},
+        }
+        markup = build_reply_markup(message.keyboard)
+        if markup is not None:
+            params["reply_markup"] = markup
+        try:
+            result = await self.bot.do_api_request("sendRichMessage", api_kwargs=params)
+        except (BadRequest, EndPointNotFound) as exc:
+            logger.debug("Telegram rejected the rich answer (%s)", type(exc).__name__)
+            return None
+        except (TelegramError, OSError, asyncio.TimeoutError) as exc:
+            logger.warning("Could not confirm rich answer delivery (%s)", type(exc).__name__)
+        else:
+            message_id = result.get("message_id") if isinstance(result, dict) else None
+            if type(message_id) is int and message_id > 0:
+                return SendResult(success=True, message_id=str(message_id))
+            logger.warning("Telegram rich answer response had no usable message ID")
+        return SendResult(success=False, error="Rich answer delivery could not be confirmed")
+
     def register_message_handler(self, handler: MessageHandler) -> None:
         """Register a handler for incoming text messages."""
         self._message_handlers.append(handler)
@@ -329,6 +357,7 @@ class TelegramMessenger(Messenger):
             plain_text=plain_text,
             sent_at=getattr(callback_message, "date", None),
             edited_at=getattr(callback_message, "edit_date", None),
+            is_rich=get_rich_message(callback_message) is not None,
         )
 
     async def set_profile_photo(self, photo_path: str) -> bool:
