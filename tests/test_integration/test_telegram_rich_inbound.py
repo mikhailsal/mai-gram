@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from itertools import count
 from types import SimpleNamespace
@@ -16,12 +17,15 @@ from telegram.ext import Updater
 from telegram.request import HTTPXRequest
 
 from mai_gram.bot.handler import BotHandler
+from mai_gram.config_loaders import BotConfig
 from mai_gram.db.database import close_db, get_session, init_db
 from mai_gram.db.migrations import run_migrations
 from mai_gram.db.models import Chat, Message
 from mai_gram.llm.provider import LLMProviderError, StreamChunk
+from mai_gram.mcp_servers.manager import MCPManager
 from mai_gram.messenger.telegram import TelegramMessenger
 from mai_gram.messenger.telegram_support import build_application
+from mai_gram.messenger.telegram_updates import StopAwareProcessor
 
 if TYPE_CHECKING:
     from mai_gram.llm.provider import ChatMessage
@@ -68,6 +72,16 @@ class TelegramConversation:
         self.rich_final_error: int | None = None
         self.time_out_rich_final = False
         self.now = 10.0
+        self.provider_started = asyncio.Event()
+        self.provider_closed = asyncio.Event()
+        self.before_chunks: asyncio.Event | None = None
+        self.after_chunks: asyncio.Event | None = None
+        self.draft_requests: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        self.draft_gates: dict[int, asyncio.Event] = {}
+        self.final_started = asyncio.Event()
+        self.final_gate: asyncio.Event | None = None
+        self.provider_closed_on_publish: list[bool] = []
+        self.stop_update_ids = count(90_000)
         self.chunks: list[tuple[float, StreamChunk | LLMProviderError]] = [
             (0, StreamChunk(content="Offline answer.", finish_reason="stop"))
         ]
@@ -79,8 +93,13 @@ class TelegramConversation:
             case "sendChatAction" | "setMyCommands" | "answerCallbackQuery":
                 result = True
             case "sendRichMessageDraft":
-                self.drafts.append(kwargs["request_data"].parameters)
+                params = kwargs["request_data"].parameters
+                self.drafts.append(params)
                 self.deliveries.append("draft")
+                self.draft_requests.put_nowait(params)
+                gate = self.draft_gates.get(len(self.drafts))
+                if gate is not None:
+                    await gate.wait()
                 if self.reject_drafts:
                     return 400, b'{"ok":false,"error_code":400,"description":"Bad Request"}'
                 result = True
@@ -98,6 +117,10 @@ class TelegramConversation:
                 params = kwargs["request_data"].parameters
                 self.final_params.append(params)
                 self.deliveries.append("rich")
+                self.provider_closed_on_publish.append(self.provider_closed.is_set())
+                self.final_started.set()
+                if self.final_gate is not None:
+                    await self.final_gate.wait()
                 if self.rich_final_error is not None:
                     error: dict[str, Any] = {"ok": False, "error_code": self.rich_final_error}
                     if self.rich_final_error == 429:
@@ -126,11 +149,19 @@ class TelegramConversation:
 
     async def generate(self, messages: list[ChatMessage], **_: Any):
         self.prompts.append(messages)
-        for delay, chunk in self.chunks:
-            self.now += delay
-            if isinstance(chunk, LLMProviderError):
-                raise chunk
-            yield chunk
+        self.provider_started.set()
+        try:
+            if self.before_chunks is not None:
+                await self.before_chunks.wait()
+            for delay, chunk in self.chunks:
+                self.now += delay
+                if isinstance(chunk, LLMProviderError):
+                    raise chunk
+                yield chunk
+            if self.after_chunks is not None:
+                await self.after_chunks.wait()
+        finally:
+            self.provider_closed.set()
 
     async def receive(self, payload: dict[str, Any]) -> None:
         update = Update.de_json(
@@ -138,6 +169,33 @@ class TelegramConversation:
         )
         assert update is not None
         await self.app.process_update(update)
+
+    async def stop(
+        self, draft_id: int, *, chat_id: int = 100, thread_id: int | None = None
+    ) -> None:
+        stopped: dict[str, Any] = {"chat": {"id": chat_id, "type": "private"}, "draft_id": draft_id}
+        if thread_id is not None:
+            stopped["message_thread_id"] = thread_id
+        update = Update.de_json(
+            {"update_id": next(self.stop_update_ids), "stopped_message_generation": stopped},
+            self.app.bot,
+        )
+        assert update is not None
+        await self.app.update_queue.put(update)
+        await asyncio.wait_for(self.app.update_queue.join(), timeout=2)
+
+    async def enqueue(self, payload: dict[str, Any]) -> None:
+        update = Update.de_json(
+            {"update_id": payload["message_id"], "message": payload}, self.app.bot
+        )
+        assert update is not None
+        await self.app.update_queue.put(update)
+
+    async def drain(self) -> None:
+        await asyncio.wait_for(self.app.update_queue.join(), timeout=2)
+        processor = self.app.update_processor
+        assert isinstance(processor, StopAwareProcessor)
+        await asyncio.wait_for(asyncio.shield(processor.drain()), timeout=2)
 
     async def press(self, source: dict[str, Any], action: str) -> None:
         buttons = [button for row in source["reply_markup"]["inline_keyboard"] for button in row]
@@ -186,11 +244,12 @@ class TelegramConversation:
 
 @pytest.fixture
 async def conversation(tmp_path, monkeypatch, request):
-    app = build_application("123:offline")
-    flow = TelegramConversation(app)
     template = getattr(request, "param", None)
-    monkeypatch.setattr("mai_gram.messenger.telegram.build_application", lambda _token: app)
-    monkeypatch.setattr(Updater, "start_polling", AsyncMock())
+    app = build_application("123:offline", stop_enabled=template is not None)
+    flow = TelegramConversation(app)
+    monkeypatch.setattr("mai_gram.messenger.telegram.build_application", lambda _token, **_: app)
+    polling = AsyncMock()
+    monkeypatch.setattr(Updater, "start_polling", polling)
     monkeypatch.setattr(HTTPXRequest, "do_request", flow.telegram_response)
     monkeypatch.setattr(
         "mai_gram.bot.stream_display.time", SimpleNamespace(monotonic=lambda: flow.now)
@@ -218,9 +277,17 @@ async def conversation(tmp_path, monkeypatch, request):
     )
     monkeypatch.setattr(messenger, "download_file", flow.download)
     provider = MagicMock(count_tokens=AsyncMock(return_value=0), generate_stream=flow.generate)
-    BotHandler(messenger, provider, test_mode=True, memory_data_dir=str(tmp_path))
+    flow.handler = BotHandler(
+        messenger,
+        provider,
+        test_mode=True,
+        memory_data_dir=str(tmp_path),
+        bot_config=BotConfig("123:offline", allowed_users=[100]),
+    )
     await messenger.start()
     try:
+        if template is not None:
+            assert "stopped_message_generation" in polling.await_args.kwargs["allowed_updates"]
         yield flow
     finally:
         await messenger.stop()
@@ -592,3 +659,192 @@ async def test_timed_out_rich_regeneration_preserves_history(conversation: Teleg
     assert conversation.deliveries == ["draft", "rich", "message", "draft", "rich"]
     assert await conversation.stored_turns("assistant") == ["Offline answer."]
     assert conversation.deleted_ids == [dialog["message_id"]]
+
+
+@pytest.mark.parametrize("conversation", ["empty"], indirect=True)
+async def test_stop_on_thinking_indicator_publishes_nothing(conversation: TelegramConversation):
+    provider_gate = asyncio.Event()
+    conversation.before_chunks = provider_gate
+    await conversation.enqueue(_message(1, text="Wait for me"))
+
+    try:
+        await asyncio.wait_for(conversation.provider_started.wait(), timeout=2)
+        preview = await asyncio.wait_for(conversation.draft_requests.get(), timeout=2)
+        assert preview["rich_message"] == {"blocks": [{"type": "thinking", "text": "Thinking…"}]}
+        assert preview["can_stop"] is True
+        assert preview["keep_on_stop"] is False
+        await conversation.stop(preview["draft_id"])
+        await conversation.drain()
+
+        assert conversation.provider_closed.is_set()
+        assert conversation.deliveries == ["draft"]
+        assert await conversation.stored_user_turns() == ["Wait for me"]
+        assert await conversation.stored_turns("assistant") == []
+    finally:
+        provider_gate.set()
+
+
+@pytest.mark.parametrize("conversation", ["xml"], indirect=True)
+async def test_stop_publishes_last_acknowledged_preview_before_queued_updates(
+    conversation: TelegramConversation,
+):
+    conversation.chunks = [
+        (0, StreamChunk(content="<thought>Private</thought><content>**Preview**")),
+        (1.1, StreamChunk(content=" not yet acknowledged</content>", finish_reason="stop")),
+    ]
+    draft_gate = asyncio.Event()
+    final_gate = asyncio.Event()
+    conversation.draft_gates[2] = draft_gate
+    conversation.final_gate = final_gate
+    await conversation.enqueue(_message(1, text="Stop midway"))
+    try:
+        first = await asyncio.wait_for(conversation.draft_requests.get(), timeout=2)
+        second = await asyncio.wait_for(conversation.draft_requests.get(), timeout=2)
+        assert first["draft_id"] == second["draft_id"]
+        assert first["can_stop"] is True
+        assert first["keep_on_stop"] is True
+        await conversation.enqueue(_message(2, rich_message={"blocks": [{"type": "unrecognized"}]}))
+        await conversation.stop(first["draft_id"])
+        await asyncio.wait_for(conversation.final_started.wait(), timeout=2)
+        await conversation.stop(first["draft_id"])
+        assert conversation.deliveries == ["draft", "draft", "rich"]
+        final_gate.set()
+        await conversation.drain()
+        await conversation.stop(first["draft_id"])
+
+        assert not draft_gate.is_set()
+        assert conversation.deliveries == ["draft", "draft", "rich", "message"]
+        assert conversation.provider_closed_on_publish == [True]
+        assert conversation.final_params[0]["rich_message"]["markdown"] == "**Preview**"
+        assert await conversation.stored_turns("assistant") == ["**Preview**"]
+        published = conversation.rich_messages[0]
+        assert conversation.handler._response_message_ids["100"] == [str(published["message_id"])]
+        await conversation.press(published, "cut")
+        assert conversation.plain_messages[-1]["reply_markup"]["inline_keyboard"]
+    finally:
+        draft_gate.set()
+        final_gate.set()
+
+
+@pytest.mark.parametrize("conversation", ["empty"], indirect=True)
+async def test_stop_matches_chat_thread_and_draft(conversation: TelegramConversation):
+    provider_gate = asyncio.Event()
+    conversation.after_chunks = provider_gate
+    await conversation.enqueue(_message(1, text="A topic question", message_thread_id=77))
+    try:
+        preview = await asyncio.wait_for(conversation.draft_requests.get(), timeout=2)
+        draft_id = preview["draft_id"]
+        assert preview["message_thread_id"] == 77
+        await conversation.stop(draft_id, chat_id=999, thread_id=77)
+        await conversation.stop(draft_id, thread_id=78)
+        await conversation.stop(draft_id)
+        await conversation.stop(draft_id + 1, thread_id=77)
+        assert not conversation.provider_closed.is_set()
+        await conversation.stop(draft_id, thread_id=77)
+        await conversation.drain()
+
+        assert conversation.final_params[0]["message_thread_id"] == 77
+        assert conversation.provider_closed_on_publish == [True]
+        assert await conversation.stored_turns("assistant") == ["Offline answer."]
+    finally:
+        provider_gate.set()
+
+
+@pytest.mark.parametrize("conversation", ["empty"], indirect=True)
+async def test_stop_during_final_publication_does_not_send_another_reply(
+    conversation: TelegramConversation,
+):
+    final_gate = asyncio.Event()
+    conversation.final_gate = final_gate
+    await conversation.enqueue(_message(1, text="Finish the answer"))
+    try:
+        await asyncio.wait_for(conversation.final_started.wait(), timeout=2)
+        draft_id = conversation.drafts[0]["draft_id"]
+        await conversation.stop(draft_id)
+        assert conversation.deliveries == ["draft", "rich"]
+        assert conversation.rich_messages == []
+        final_gate.set()
+        await conversation.drain()
+        await conversation.stop(draft_id)
+
+        assert conversation.deliveries == ["draft", "rich"]
+        assert len(conversation.rich_messages) == 1
+        assert (
+            conversation.final_params[0]["rich_message"]["markdown"]
+            == "Offline answer.\n\n0/0 tokens"
+        )
+        assert await conversation.stored_turns("assistant") == ["Offline answer."]
+    finally:
+        final_gate.set()
+
+
+@pytest.mark.parametrize("conversation", ["empty"], indirect=True)
+async def test_stop_removes_an_interrupted_tool_turn(
+    conversation: TelegramConversation, monkeypatch: pytest.MonkeyPatch
+):
+    started, closed, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def run_tool(*_args: Any) -> None:
+        started.set()
+        try:
+            await release.wait()
+        finally:
+            closed.set()
+
+    monkeypatch.setattr(MCPManager, "call_tool", run_tool)
+    conversation.chunks = [
+        (
+            0,
+            StreamChunk(
+                content="Checking the wiki.",
+                tool_calls_delta=[
+                    {
+                        "index": 0,
+                        "id": "call_1",
+                        "function": {"name": "wiki_list", "arguments": "{}"},
+                    }
+                ],
+                finish_reason="tool_calls",
+            ),
+        )
+    ]
+    await conversation.enqueue(_message(1, text="Check the wiki"))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=2)
+        await conversation.stop(conversation.drafts[0]["draft_id"])
+        await conversation.drain()
+
+        assert closed.is_set()
+        assert await conversation.stored_turns("assistant") == ["Checking the wiki."]
+        assert await conversation.stored_turns("tool") == []
+    finally:
+        release.set()
+
+
+@pytest.mark.parametrize("conversation", ["empty"], indirect=True)
+@pytest.mark.parametrize("timed_out", [False, True])
+async def test_stopped_regeneration_replaces_history_only_after_confirmed_publication(
+    conversation: TelegramConversation, timed_out: bool
+):
+    await conversation.receive(_message(1, text="Show the totals"))
+    conversation.draft_requests.get_nowait()
+    await conversation.press(conversation.rich_messages[0], "regen")
+    dialog = conversation.plain_messages[-1]
+    conversation.chunks = [(0, StreamChunk(content="Partial revision."))]
+    conversation.time_out_rich_final = timed_out
+    stream_gate = asyncio.Event()
+    conversation.after_chunks = stream_gate
+    generation = asyncio.create_task(conversation.press(dialog, "confirm_regen"))
+    try:
+        preview = await asyncio.wait_for(conversation.draft_requests.get(), timeout=2)
+        assert await conversation.stored_turns("assistant") == ["Offline answer."]
+        await conversation.stop(preview["draft_id"])
+        await asyncio.wait_for(generation, timeout=2)
+
+        assert conversation.deliveries == ["draft", "rich", "message", "draft", "rich"]
+        assert conversation.final_params[-1]["rich_message"]["markdown"] == "Partial revision."
+        expected = "Offline answer." if timed_out else "Partial revision."
+        assert await conversation.stored_turns("assistant") == [expected]
+    finally:
+        stream_gate.set()
+        await asyncio.wait_for(generation, timeout=2)

@@ -9,11 +9,13 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Coroutine
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from contextlib import AbstractContextManager
     from datetime import datetime
 
 
@@ -272,8 +274,14 @@ class Messenger(ABC):
         """Return whether this chat can receive temporary rich drafts."""
         return False
 
+    def track_rich_draft(
+        self, chat_id: str, draft_id: int, stop: Callable[[], None]
+    ) -> AbstractContextManager[None]:
+        """Connect a transport stop event to the active generation, when supported."""
+        return nullcontext()
+
     async def send_rich_draft(self, chat_id: str, draft_id: int, markdown: str) -> bool:
-        """Send or update a temporary rich draft and return whether it was accepted."""
+        """Send a rich draft, with empty Markdown requesting a thinking indicator."""
         return False
 
     async def send_rich_message(self, message: OutgoingMessage) -> SendResult | None:

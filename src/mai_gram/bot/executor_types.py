@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from dataclasses import dataclass, field, replace
@@ -80,6 +81,7 @@ class RichDraftState:
     last_update: float | None = None
     last_markdown: str = ""
     rejected: bool = False
+    preview_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
 @dataclass(slots=True)

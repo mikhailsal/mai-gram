@@ -3,9 +3,10 @@
 import asyncio
 from types import SimpleNamespace
 from typing import Any, cast
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
+from telegram import Update
 from telegram.error import BadRequest, RetryAfter, TimedOut
 
 from mai_gram.messenger.base import OutgoingMessage
@@ -30,6 +31,24 @@ async def test_rich_draft_sends_markdown_through_public_request() -> None:
         "sendRichMessageDraft",
         api_kwargs={"chat_id": 42, "draft_id": 7, "rich_message": {"markdown": markdown}},
     )
+
+
+async def test_stop_target_is_scoped_to_the_receiving_bot() -> None:
+    first, _ = _running_messenger(rich_drafts_enabled=True)
+    second, _ = _running_messenger(rich_drafts_enabled=True)
+    first_stop, second_stop = Mock(), Mock()
+    update = Update.de_json(
+        {"update_id": 1, "stopped_message_generation": {"chat": {"id": 42}, "draft_id": 7}},
+        first.bot,
+    )
+    assert update is not None
+
+    with first.track_rich_draft("42", 7, first_stop), second.track_rich_draft("42", 7, second_stop):
+        await first._handle_stop_update(update, cast("Any", None))
+
+    await first._handle_stop_update(update, cast("Any", None))
+    first_stop.assert_called_once_with()
+    second_stop.assert_not_called()
 
 
 async def test_rich_draft_requires_an_enabled_running_application_with_public_request() -> None:

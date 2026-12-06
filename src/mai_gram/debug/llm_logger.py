@@ -16,6 +16,7 @@ from mai_gram.llm.provider import (
     StreamChunk,
     ToolCall,
     ToolDefinition,
+    closing_stream,
 )
 
 if TYPE_CHECKING:
@@ -311,7 +312,7 @@ class LLMLoggerProvider(LLMProvider):
             tool_name_parts={},
         )
 
-        async for chunk in self._provider.generate_stream(
+        response = self._provider.generate_stream(
             messages,
             model=model,
             temperature=temperature,
@@ -319,9 +320,11 @@ class LLMLoggerProvider(LLMProvider):
             tools=tools,
             tool_choice=tool_choice,
             extra_params=extra_params,
-        ):
-            self._record_stream_chunk(stream_state, chunk)
-            yield chunk
+        )
+        async with closing_stream(response):
+            async for chunk in response:
+                self._record_stream_chunk(stream_state, chunk)
+                yield chunk
 
         self._record_call_stats(
             has_tool_calls=stream_state.has_tool_calls,

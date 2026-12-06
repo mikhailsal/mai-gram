@@ -18,6 +18,7 @@ from mai_gram.llm.provider import (
     TokenUsage,
     ToolCall,
     ToolDefinition,
+    closing_stream,
 )
 
 if TYPE_CHECKING:
@@ -344,7 +345,7 @@ async def stream_iteration(
     config: ToolLoopConfig,
     state: _StreamIterationState,
 ) -> AsyncIterator[StreamChunk]:
-    async for chunk in llm.generate_stream(
+    response = llm.generate_stream(
         conversation,
         model=config.model,
         temperature=config.temperature,
@@ -352,21 +353,23 @@ async def stream_iteration(
         tools=tool_defs or None,
         tool_choice=config.tool_choice if tool_defs else None,
         extra_params=config.extra_params,
-    ):
-        if chunk.content:
-            state.content_parts.append(chunk.content)
-        if chunk.reasoning:
-            state.reasoning_parts.append(chunk.reasoning)
-        if chunk.tool_calls_delta:
-            state.tool_call_deltas.append(chunk.tool_calls_delta)
-        if chunk.finish_reason:
-            state.finish_reason = chunk.finish_reason
-        if chunk.usage is not None:
-            state.usage = chunk.usage
-            state.cost = chunk.cost
-            state.is_byok = chunk.is_byok
-        if chunk.content or chunk.reasoning:
-            yield chunk
+    )
+    async with closing_stream(response):
+        async for chunk in response:
+            if chunk.content:
+                state.content_parts.append(chunk.content)
+            if chunk.reasoning:
+                state.reasoning_parts.append(chunk.reasoning)
+            if chunk.tool_calls_delta:
+                state.tool_call_deltas.append(chunk.tool_calls_delta)
+            if chunk.finish_reason:
+                state.finish_reason = chunk.finish_reason
+            if chunk.usage is not None:
+                state.usage = chunk.usage
+                state.cost = chunk.cost
+                state.is_byok = chunk.is_byok
+            if chunk.content or chunk.reasoning:
+                yield chunk
 
 
 async def process_stream_tool_turn(
@@ -403,12 +406,14 @@ async def stream_final_response(
     config: ToolLoopConfig,
 ) -> AsyncIterator[StreamChunk]:
     logger.warning("Tool loop hit max_iterations; streaming final response")
-    async for chunk in llm.generate_stream(
+    response = llm.generate_stream(
         conversation,
         model=config.model,
         temperature=config.temperature,
         max_tokens=config.max_tokens,
         extra_params=config.extra_params,
-    ):
-        usage_totals.add(chunk.usage, chunk.cost, chunk.is_byok)
-        yield chunk
+    )
+    async with closing_stream(response):
+        async for chunk in response:
+            usage_totals.add(chunk.usage, chunk.cost, chunk.is_byok)
+            yield chunk

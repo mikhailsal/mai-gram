@@ -9,6 +9,7 @@ from mai_gram.llm.provider import (
     LLMProvider,
     LLMResponse,
     StreamChunk,
+    closing_stream,
 )
 from mai_gram.mcp_servers.bridge_support import (
     MCPToolCall as MCPToolCall,
@@ -132,8 +133,11 @@ async def run_with_tools_stream(
 
     for _ in range(max_iterations):
         state = create_stream_iteration_state()
-        async for chunk in stream_iteration(llm, conversation, tool_defs, config, state):
-            yield chunk
+        async with closing_stream(
+            stream_iteration(llm, conversation, tool_defs, config, state)
+        ) as stream:
+            async for chunk in stream:
+                yield chunk
         usage_totals.add(state.usage, state.cost, state.is_byok)
 
         should_continue, final_or_marker = await process_stream_tool_turn(
@@ -149,7 +153,10 @@ async def run_with_tools_stream(
         if not should_continue:
             return
 
-    async for chunk in stream_final_response(llm, conversation, usage_totals, config):
-        yield chunk
+    async with closing_stream(
+        stream_final_response(llm, conversation, usage_totals, config)
+    ) as stream:
+        async for chunk in stream:
+            yield chunk
 
     yield usage_totals.final_chunk("max_tool_iterations")

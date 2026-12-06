@@ -4,6 +4,8 @@ All notable changes to mai-gram are documented here.
 
 ## Unreleased
 
+- Stop an in-progress Telegram reply with `rich_drafts` enabled. The bot publishes the last acknowledged preview as a formatted reply.
+
 - Publish formatted final answers in Telegram private chats with `rich_drafts` enabled. History controls remain available on rich replies.
 
 - Keep Cut and Regenerate usable on older Telegram messages. Opening a legacy action shows the selected turn before changing history.

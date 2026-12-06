@@ -41,6 +41,22 @@ class StreamDisplayManager:
             return None
         return RichDraftState(draft_id=randbelow(2**31 - 1) + 1)
 
+    async def handle_truncated(
+        self, request: AssistantTurnRequest, placeholder_id: str | None, attempt: int, attempts: int
+    ) -> None:
+        logger.warning(
+            "Response truncated (finish_reason=length) on attempt %d/%d for chat %s",
+            attempt,
+            attempts,
+            request.chat.id,
+        )
+        if attempt < attempts and placeholder_id:
+            await self._messenger.edit_message(
+                request.telegram_chat_id,
+                placeholder_id,
+                "\u26a0\ufe0f Response truncated, retrying...",
+            )
+
     async def handle_turn_complete(
         self,
         request: AssistantTurnRequest,
@@ -149,10 +165,13 @@ class StreamDisplayManager:
         if markdown == draft.last_markdown:
             return
         draft.last_update = now
-        draft.last_markdown = markdown
-        draft.rejected = not await self._messenger.send_rich_draft(
-            request.telegram_chat_id, draft.draft_id, markdown
-        )
+        async with draft.preview_lock:
+            if await self._messenger.send_rich_draft(
+                request.telegram_chat_id, draft.draft_id, markdown
+            ):
+                draft.last_markdown = markdown
+            else:
+                draft.rejected = True
 
     def _choose_renderer(
         self,

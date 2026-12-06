@@ -9,11 +9,12 @@ from __future__ import annotations
 
 import enum
 from abc import ABC, abstractmethod
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Awaitable, Callable
 
 # ---------------------------------------------------------------------------
 # Message primitives
@@ -145,6 +146,19 @@ class LLMProviderError(LLMError):
 # ---------------------------------------------------------------------------
 # Abstract provider
 # ---------------------------------------------------------------------------
+
+
+@asynccontextmanager
+async def closing_stream(
+    stream: AsyncIterator[StreamChunk],
+) -> AsyncIterator[AsyncIterator[StreamChunk]]:
+    """Close a stream that is suspended at a yield when its consumer exits early."""
+    close: Callable[[], Awaitable[None]] | None = getattr(stream, "aclose", None)
+    try:
+        yield stream
+    finally:
+        if close is not None:
+            await close()
 
 
 class LLMProvider(ABC):

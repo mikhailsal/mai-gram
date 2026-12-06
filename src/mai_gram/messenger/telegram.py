@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -36,12 +37,22 @@ from mai_gram.messenger.telegram_support import (
     register_bot_commands,
     register_handlers,
     resolve_bot_id,
+    send_draft_once,
     send_message_with_retry,
+)
+from mai_gram.messenger.telegram_updates import (
+    RICH_ALLOWED_UPDATES,
+    stopped_draft_key,
+    thread_for_chat,
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
+
     from telegram import Bot, Update
     from telegram.ext import Application, ContextTypes
+
+    from mai_gram.messenger.telegram_updates import DraftKey
 
 __all__ = [
     "TelegramMessenger",
@@ -91,6 +102,7 @@ class TelegramMessenger(Messenger):
         self._photo_handlers: list[MessageHandler] = []
         self._command_handlers: dict[str, MessageHandler] = {}
         self._command_descriptions: dict[str, str] = {}
+        self._draft_stops: dict[DraftKey, Callable[[], None]] = {}
 
     @property
     def platform_name(self) -> str:
@@ -116,7 +128,7 @@ class TelegramMessenger(Messenger):
     async def start(self) -> None:
         """Start the Telegram bot and begin polling for updates."""
         logger.info("Starting Telegram messenger (bot_id=%s)...", self._bot_id or "(resolving)")
-        self._app = build_application(self._token)
+        self._app = build_application(self._token, stop_enabled=self._rich_drafts_enabled)
         self._bot_id = await resolve_bot_id(self._app, self._bot_id)
         logger.info("Resolved bot_id: %s", self._bot_id)
         register_handlers(
@@ -131,6 +143,7 @@ class TelegramMessenger(Messenger):
             handle_document=self._handle_document,
             handle_photo=self._handle_photo,
             handle_message=self._handle_message,
+            handle_stop=self._handle_stop_update if self._rich_drafts_enabled else None,
         )
         await self._app.initialize()
         await self._app.start()
@@ -140,7 +153,12 @@ class TelegramMessenger(Messenger):
         updater = self._app.updater
         if updater is None:
             raise MessengerError("Telegram application is missing an updater")
-        await updater.start_polling(drop_pending_updates=True)
+        if self._rich_drafts_enabled:
+            await updater.start_polling(
+                drop_pending_updates=True, allowed_updates=RICH_ALLOWED_UPDATES
+            )
+        else:
+            await updater.start_polling(drop_pending_updates=True)
 
         logger.info("Telegram messenger started successfully")
 
@@ -159,6 +177,26 @@ class TelegramMessenger(Messenger):
 
         self._app = None
         logger.info("Telegram messenger stopped")
+
+    @contextmanager
+    def track_rich_draft(
+        self, chat_id: str, draft_id: int, stop: Callable[[], None]
+    ) -> Iterator[None]:
+        """Register a draft's cancellation callback for Telegram stop updates."""
+        draft_target = (chat_id, thread_for_chat(self.bot, chat_id), draft_id)
+        self._draft_stops[draft_target] = stop
+        try:
+            yield
+        finally:
+            self._draft_stops.pop(draft_target)
+
+    async def _handle_stop_update(
+        self, update: Update, _context: ContextTypes.DEFAULT_TYPE
+    ) -> None:
+        key = stopped_draft_key(update)
+        stop = self._draft_stops.get(key) if key is not None else None
+        if stop is not None:
+            stop()
 
     async def send_message(self, message: OutgoingMessage, *, max_retries: int = 2) -> SendResult:
         """Send a message via Telegram with retry logic for transient failures.
@@ -227,6 +265,7 @@ class TelegramMessenger(Messenger):
             await self._app.bot.send_chat_action(
                 chat_id=int(chat_id),
                 action=ChatAction.TYPING,
+                message_thread_id=thread_for_chat(self._app.bot, chat_id),
             )
         except TelegramError as e:
             logger.warning("Failed to send typing indicator: %s", e)
@@ -245,7 +284,7 @@ class TelegramMessenger(Messenger):
 
         bot_info = app.bot.bot
         # Drafts need thread routing when private topic mode is enabled.
-        return not (
+        return thread_for_chat(app.bot, chat_id) is not None or not (
             getattr(bot_info, "has_topics_enabled", False)
             or bot_info.api_kwargs.get("has_topics_enabled")
         )
@@ -255,24 +294,27 @@ class TelegramMessenger(Messenger):
         app = self._app
         if app is None or not self.supports_rich_drafts(chat_id):
             return False
-        if draft_id == 0 or not 0 < len(markdown) <= _RICH_MESSAGE_MAX_LENGTH:
+        if draft_id == 0 or len(markdown) > _RICH_MESSAGE_MAX_LENGTH:
             return False
 
-        try:
-            result = await asyncio.wait_for(
-                app.bot.do_api_request(
-                    "sendRichMessageDraft",
-                    api_kwargs={
-                        "chat_id": int(chat_id),
-                        "draft_id": draft_id,
-                        "rich_message": {"markdown": markdown},
-                    },
-                ),
-                timeout=_RICH_DRAFT_TIMEOUT,
-            )
-        except (TelegramError, asyncio.TimeoutError):
+        thread = thread_for_chat(app.bot, chat_id)
+        can_stop = (chat_id, thread, draft_id) in self._draft_stops
+        if not markdown and not can_stop:
             return False
-        return result is True
+        draft_params: dict[str, Any] = {
+            "chat_id": int(chat_id),
+            "draft_id": draft_id,
+            "rich_message": (
+                {"markdown": markdown}
+                if markdown
+                else {"blocks": [{"type": "thinking", "text": "Thinking…"}]}
+            ),
+        }
+        if thread is not None:
+            draft_params["message_thread_id"] = thread
+        if can_stop:
+            draft_params.update(can_stop=True, keep_on_stop=bool(markdown))
+        return await send_draft_once(app.bot, draft_params, timeout=_RICH_DRAFT_TIMEOUT)
 
     async def send_rich_message(self, message: OutgoingMessage) -> SendResult | None:
         """Use ordinary delivery only when this rich send could not have succeeded."""
@@ -284,6 +326,9 @@ class TelegramMessenger(Messenger):
             "chat_id": int(message.chat_id),
             "rich_message": {"markdown": message.text},
         }
+        thread = thread_for_chat(self.bot, message.chat_id)
+        if thread is not None:
+            params["message_thread_id"] = thread
         markup = build_reply_markup(message.keyboard)
         if markup is not None:
             params["reply_markup"] = markup
