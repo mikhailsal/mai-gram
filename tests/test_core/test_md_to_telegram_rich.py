@@ -1,27 +1,31 @@
 """Regression tests for rich draft Markdown."""
 
+import pytest
+
 from mai_gram.core.md_to_telegram_rich import prepare_draft_markdown
 
 
-def test_preview_keeps_table_and_closes_a_nested_code_fence() -> None:
-    text = "| Example |\n| --- |\n| row |\n\n- Compare:\n  ````python\n  if a < b:"
+def test_preview_keeps_table_and_closes_a_top_level_code_fence() -> None:
+    text = "| Example |\n| --- |\n| row |\n\n````python\nif a < b:"
 
-    assert prepare_draft_markdown(text) == text + "\n  ````"
-
-
-def test_preview_treats_html_and_media_syntax_as_text_outside_code() -> None:
-    code = "```html\n<b>example</b>\n```"
-    inline = "Use `x < y` and ``![x]``."
-    text = code + "\n\n" + inline + "\n<b>Text</b> ![Diagram](https://example.invalid/diagram.png)"
-
-    assert prepare_draft_markdown(text) == (
-        code
-        + "\n\n"
-        + inline
-        + "\n&lt;b>Text&lt;/b> &#33;[Diagram](https://example.invalid/diagram.png)"
-    )
+    assert prepare_draft_markdown(text) == text + "\n````"
 
 
-def test_preview_escapes_markup_after_an_indented_fence_ends() -> None:
-    code = "- Sample:\n  ```html\n  <b>Example</b>\n\n"
-    assert prepare_draft_markdown(code + "<b>Note</b>") == code + "&lt;b>Note&lt;/b>"
+def test_preview_leaves_indented_fence_placement_to_telegram() -> None:
+    text = "- Compare:\n  ```python\n  if a < b:"
+
+    assert prepare_draft_markdown(text) == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "<b>Note</b>",
+        "![Diagram](https://example.invalid/diagram.png)",
+        "- Sample:\n  ```text\n  Example\n\n<b>Note</b>",
+        "  ```text\nExample\n```\n<b>Note</b>",
+        "`<b>Example</b>`",
+    ],
+)
+def test_preview_rejects_raw_markup_regardless_of_code_boundaries(text: str) -> None:
+    assert prepare_draft_markdown(text) is None

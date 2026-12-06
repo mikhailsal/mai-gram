@@ -394,3 +394,20 @@ async def test_rich_draft_uses_the_same_markdown_sections_as_the_final_answer(
     assert conversation.drafts[0]["rich_message"]["markdown"] == "Public answer"
     assert "Public answer" in conversation.sent[0]
     assert "Duplicate answer" not in conversation.sent[0]
+
+
+@pytest.mark.parametrize("conversation", ["empty"], indirect=True)
+async def test_markup_after_a_draft_uses_ordinary_final_delivery(
+    conversation: TelegramConversation,
+):
+    conversation.chunks = [
+        (0, StreamChunk(content="A formatted answer")),
+        (2.0, StreamChunk(content="\n\n<b>HTML example</b>", finish_reason="stop")),
+    ]
+    await conversation.receive(_message(1, text="Show an example"))
+
+    assert conversation.deliveries == ["draft", "message"]
+    assert conversation.drafts[0]["rich_message"]["markdown"] == "A formatted answer"
+    assert await conversation.stored_turns("assistant") == [
+        "A formatted answer\n\n<b>HTML example</b>"
+    ]

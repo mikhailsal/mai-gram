@@ -143,6 +143,9 @@ class StreamDisplayManager:
         if not content.strip():
             return
         markdown = prepare_draft_markdown(content)
+        if markdown is None:
+            draft.rejected = True
+            return
         if markdown == draft.last_markdown:
             return
         draft.last_update = now
