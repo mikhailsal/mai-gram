@@ -1,0 +1,8 @@
+---
+description:
+globs:
+alwaysApply: true
+---
+<rules_block name="plan-before-implementing" priority="high">
+After exploring the project and before changing code, give the human a short plan (3-6 sentences): the task in your own words, the approach you chose and why, and how you will verify the result. State the decisions and the steps; do not write out your thought process.
+</rules_block>
