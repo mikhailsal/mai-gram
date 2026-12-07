@@ -36,10 +36,17 @@ python -m mai_gram.main
 
 ### Importing Existing Conversations
 
-If you have chat history from another AI tool, you can import it:
+You can import chat history from another AI tool. To try it out, save this example as `conversation.json`.
+
+```json
+[
+  {"role": "user", "content": "How many sides does a triangle have?"},
+  {"role": "assistant", "content": "A triangle has three sides."}
+]
+```
 
 - **Via Telegram**: Send `/import`, select a model, upload a `.json` file
-- **Via CLI**: `mai-chat -c test-demo --import-json conversation.json`
+- **Via CLI**: Create `test-demo` as shown in [Console Mode](#console-mode), then run `mai-chat -c test-demo --import-json conversation.json`
 
 See [CONFIGURATION.md](CONFIGURATION.md#dialogue-import) for supported formats.
 
