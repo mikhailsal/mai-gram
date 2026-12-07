@@ -1,6 +1,6 @@
 services:
   mai-gram:
-    build: .
+    build: ${DEPLOY_BUILD_CONTEXT:-.}
     container_name: mai-gram
     restart: unless-stopped
     env_file:

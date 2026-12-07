@@ -7,10 +7,14 @@ server with `make deploy`. The workflow assumes a specific (but common) topology
 - inside that container the app runs as a **nested Docker Compose** stack
   (compose service `mai-gram`).
 
-`make deploy` ships your local working tree to the server, takes a backup first,
-rebuilds the image, and restarts the bots. File sync preserves the production
-config and database. On startup, pending migrations 10 and 11 rebuild the SQLite
-messages table and assign stable history identifiers to existing rows.
+`make deploy` uploads the checked-out Git commit after taking a backup, then
+builds the image from a fresh copy of the uploaded files and restarts the bots.
+File sync preserves the production config and database. The deploy reports the
+uploaded source commit and the running Docker image ID. On startup, pending
+migrations 10 and 11 rebuild the SQLite messages table and assign stable history
+identifiers to existing rows. See
+[Cutting a release](DEVELOPMENT.md#cutting-a-release) for the package version and
+changelog workflow.
 
 > If your topology is different (e.g. plain Docker on a bare host, no LXD), the
 > ideas still apply but you'll want to adapt `scripts/deploy.sh`: the LXD
@@ -26,8 +30,11 @@ secrets and history are never clobbered by a deploy:
   test config).
 - `data/` — the SQLite DB (`mai_gram.db`), Chroma vectors, per-chat dirs, logs.
 
-The in-container extraction uses a plain `tar -x` (no `--delete`), so any
-server-only file inside the app directory survives a deploy.
+The deploy overlays uploaded files onto the app directory and preserves existing
+directory permissions and server-only files. Docker builds from a separate clean
+directory. Old files left in the app directory, including server-only source and
+prompt files, stay on disk. The live config and data mounts still use the app
+directory.
 
 ### Editing config without a rebuild
 
@@ -50,7 +57,9 @@ fallback; the bind mount overlays it at runtime.)
 ## Prerequisites
 
 - `ssh <your-host>` works and the host has passwordless `sudo` (for `lxc`).
-- Docker + rsync available on the host / in the container.
+- The deploy machine needs Python 3 and rsync. The SSH host needs rsync. Both
+  the SSH host and LXD container need Bash and GNU tar. The LXD container needs
+  Docker Compose.
 
 ## First-time setup
 
@@ -66,12 +75,18 @@ repo. The variables:
 | `DEPLOY_SSH_HOST` | `my-server` | SSH alias or `user@host` for the server |
 | `DEPLOY_LXD_CONTAINER` | `mai-telegram` | LXD container running the bots |
 | `DEPLOY_APP_DIR` | `/opt/mai-telegram` | app dir inside the container |
-| `DEPLOY_STAGING_DIR` | `.deploy-staging/mai-telegram` | rsync landing dir on the host |
-| `DEPLOY_HDD_BACKUP_DIR` | `/var/backups/mai-telegram` | where `data/` tarballs land |
-| `DEPLOY_KEEP_BACKUPS` | `5` | pre-deploy snapshots + tarballs to retain |
+| `DEPLOY_STAGING_DIR` | `.deploy-staging/mai-telegram` | parent of temporary upload directories on the host |
+| `DEPLOY_HDD_BACKUP_DIR` | `/var/backups/mai-telegram` | target-specific directory for `data/` tarballs |
+| `DEPLOY_KEEP_BACKUPS` | `5` | pre-deploy snapshots and tarballs to retain, at least one |
 | `DEPLOY_SNAPSHOT_TIMEOUT` | `300` | max seconds to wait for the LXD snapshot |
+| `DEPLOY_ALLOW_DIRTY` | `0` | set to `1` to upload working-tree files instead of the Git archive |
 
 ## Deploy
+
+Use a clean checkout of the intended commit. Confirm that **Checks** and
+**Live provider** both passed for that commit in GitHub Actions. Run one
+deployment at a time for each target.
+Set a separate backup directory for each LXD target that shares the SSH host.
 
 ```bash
 make deploy
@@ -79,8 +94,8 @@ make deploy
 
 What it does, in order:
 
-1. **Pre-flight** — checks SSH, that the container is `RUNNING`, warns on a dirty
-   git tree.
+1. **Pre-flight** — checks that the Git checkout is clean and prepares a Git
+   archive of `HEAD`, then checks SSH and that the LXD container is `RUNNING`.
 2. **Backup** —
    - `lxc snapshot <container> pre-deploy-<UTC>` — best-effort full-container
      snapshot (captures code + DB + Docker state) for instant rollback. The btrfs
@@ -88,17 +103,24 @@ What it does, in order:
      (see [below](#why-the-lxd-snapshot-can-be-slow)); if it exceeds
      `DEPLOY_SNAPSHOT_TIMEOUT` it is abandoned and the deploy continues. The
      deploy reports whether the snapshot was actually captured.
-   - a tar of the whole `data/` (taken with `mai-gram` briefly stopped so the
+   - a tar of the whole `data/` (taken with `mai-gram` stopped so the
      SQLite DB + Chroma are quiescent), pulled to
      `$DEPLOY_HDD_BACKUP_DIR/data-<UTC>.tar.gz` with a `.sha256`. This is the
-     **primary, guaranteed** rollback artifact for the chat history.
-   - prunes old pre-deploy snapshots and tarballs to `DEPLOY_KEEP_BACKUPS`.
-3. **Sync** — rsync the working tree to the host staging dir, then tar-pipe it
-   into the container (server-only files preserved).
-4. **Rebuild + restart** — `docker compose build && docker compose up -d`.
+     rollback artifact for the chat history. The deploy publishes the host
+     archive and checksum after the transfer passes verification. If backup or
+     staging fails or is interrupted before the app directory changes, the
+     script attempts to restart the previous service.
+3. **Sync** — rsync into a new host staging directory, then extract the upload
+   into a clean build context inside LXD. Overlay the context onto the app
+   directory to update deployed files and preserve existing directory permissions.
+4. **Rebuild + restart** — confirm that Compose resolves the clean build context,
+   build from it, then start the stack with the built image. The deploy attempts
+   to remove both temporary directories on exit.
 5. **Verify** — confirms `mai-gram` is `running` and scans the last log lines for
    `getUpdates` conflicts, `Unauthorized`, a missing API key, or tracebacks;
-   fails loudly (with a rollback hint) if anything looks wrong.
+   fails with a rollback hint if the container or log check fails. After those
+   checks pass, it prunes old pre-deploy snapshots and tarballs to
+   `DEPLOY_KEEP_BACKUPS`. Send a Telegram message to verify the bot replies.
 
 ## Verify manually
 
@@ -111,7 +133,8 @@ Then send a message to one of the bots and confirm it replies.
 
 ## Rollback
 
-The deploy prints the exact commands on completion. In short:
+The deploy prints the restore points it captured. Use the snapshot for a full
+rollback when it is available.
 
 **Instant full rollback** (code + DB + Docker state) — only if a snapshot was
 captured this run:
@@ -122,11 +145,26 @@ ssh <your-host> 'sudo lxc stop <container> && \
     sudo lxc start <container>'
 ```
 
-**Restore chat history only** from the host tarball (always available):
+**Restore chat history only** from the host tarball. On the host, verify the
+checksum and copy the archive into LXD:
 
 ```bash
-ssh <your-host> 'sudo lxc file push <backup-dir>/data-<UTC>.tar.gz <container>/tmp/ && \
-    sudo lxc exec <container> -- tar xzf /tmp/data-<UTC>.tar.gz -C <app-dir>'
+cd /var/backups/mai-telegram &&
+    sudo sha256sum -c data-YYYYMMDDTHHMMSSZ.tar.gz.sha256 &&
+    sudo lxc file push data-YYYYMMDDTHHMMSSZ.tar.gz mai-telegram/tmp/
+```
+
+Use the actual deployment timestamp and environment paths. Then stop the
+service inside LXD, move the current `data/` aside to preserve it, and extract
+into a fresh directory. Proceed to each step only after the previous one succeeds.
+
+```bash
+cd /opt/mai-telegram &&
+    docker compose stop mai-gram &&
+    mv -T data "data.before-restore-$(date -u +%Y%m%dT%H%M%SZ)" &&
+    tar xzf /tmp/data-YYYYMMDDTHHMMSSZ.tar.gz &&
+    docker compose start mai-gram &&
+    docker compose ps mai-gram
 ```
 
 List available restore points:
@@ -143,11 +181,10 @@ guarantees:
 
 1. **The `data/` tarball** — a `tar czf data-<UTC>.tar.gz` of the `data/`
    directory: the SQLite chat DB, Chroma vectors and per-chat dirs. To keep
-   SQLite + Chroma internally consistent it's taken with `mai-gram` briefly
-   stopped (a few seconds), then pulled off the container to the host with a
-   `sha256` checksum. `data/` is small (typically tens of MB), so this is **fast
-   and always succeeds**. It is the primary rollback artifact for the chat
-   history.
+   SQLite + Chroma internally consistent it's taken while the service is stopped,
+   then pulled off the container to the host with a
+   `sha256` checksum. The deploy stops if it cannot produce the backup. It is
+   the primary rollback artifact for the chat history.
 
 2. **The LXD snapshot** — a whole-container point-in-time image (code + DB +
    Docker layers). It's a btrfs copy-on-write snapshot, so it captures the

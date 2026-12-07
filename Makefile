@@ -9,7 +9,7 @@
         chat chat-start chat-list chat-history chat-prompt chat-import \
 	test test-v test-cov test-cov-html test-unit test-integration test-fast \
 	test-functional-local test-functional-live test-functional-live-serial test-local \
-	lint lint-fix format format-check typecheck size-check check fix \
+	lint lint-fix format format-check typecheck size-check release-check check fix \
         precommit install-hooks \
         docker-build docker-up docker-down docker-logs docker-restart docker-shell \
         deploy \
@@ -175,6 +175,10 @@ typecheck: ## Run mypy type checker
 size-check: ## Enforce Python file/function size limits
 	$(PYTHON) scripts/check_code_limits.py --enforce
 
+release-check: ## Check package version, changelog, and deploy script syntax
+	$(PYTHON) scripts/check_release.py
+	bash -n scripts/deploy.sh
+
 check: lint format-check typecheck size-check ## Run all code quality checks (lint + format + typecheck + size audit)
 
 fix: lint-fix format ## Auto-fix linting issues and format code
@@ -211,7 +215,7 @@ docker-shell: ## Open a shell in the running container
 
 ##@ Deployment
 
-deploy: ## Deploy working tree to the remote server (configure deploy.env first)
+deploy: ## Deploy the checked-out Git commit (configure deploy.env first)
 	./scripts/deploy.sh
 
 ##@ Cleanup

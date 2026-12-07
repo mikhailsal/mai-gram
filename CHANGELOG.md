@@ -4,12 +4,28 @@ All notable changes to mai-gram are documented here.
 
 ## Unreleased
 
-- Stop an in-progress Telegram reply with `rich_drafts` enabled. The bot publishes the last acknowledged preview as a formatted reply.
+### Added
 
+- Stop an in-progress Telegram reply with `rich_drafts` enabled. The bot publishes the last acknowledged preview as a formatted reply.
 - Publish formatted final answers in Telegram private chats with `rich_drafts` enabled. History controls remain available on rich replies.
+- Preview formatted replies while they stream in Telegram private chats with `rich_drafts` enabled.
+- Read formatted Telegram messages and selected quotes, including structured tables, as part of the model prompt.
+- Send photos with messages to vision-capable models.
+- Switch models with `/model` while keeping the chat history. Privileged users can enter a custom model ID and parameters.
+- Enable guest mode for a bot and use the `independent-short` prompt preset.
+- Document Telegram Bot API support in the installed SDK and add a repeatable offline audit.
+
+### Changed
+
+- Deploy from a clean Git checkout by default and build in a fresh Docker context. The deploy reports the uploaded commit and running image ID.
+- Run strict checks, offline coverage, and live provider tests in GitHub Actions. Check the package version against the latest changelog release during CI.
+
+### Fixed
 
 - Keep Cut and Regenerate usable on older Telegram messages. Opening a legacy action shows the selected turn before changing history.
-- Document Telegram Bot API support in the installed SDK and add a repeatable offline audit.
+- Keep streaming previews readable across Markdown and response templates, including skipped duplicate Telegram edits.
+- Report the installed package version through `mai_gram.__version__`.
+- Show the available backup and rollback options when a deployment fails after backup.
 
 ## [1.2.0] - 2026-05-03
 
