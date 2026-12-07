@@ -105,15 +105,16 @@ What it does, in order:
    - a tar of the whole `data/` (taken with `mai-gram` stopped so the
      SQLite DB + Chroma are quiescent), pulled to
      `$DEPLOY_HDD_BACKUP_DIR/data-<UTC>.tar.gz` with a `.sha256`. This is the
-     rollback artifact for the chat history. The deploy checks the host copy
-     against the in-container checksum before proceeding. It attempts to
-     restart the previous service if backup or
-     staging fails or is interrupted before the app directory changes.
+     rollback artifact for the chat history. The deploy publishes the host
+     archive and checksum after the transfer passes verification. If backup or
+     staging fails or is interrupted before the app directory changes, the
+     script attempts to restart the previous service.
 3. **Sync** — rsync into a new host staging directory, then extract the upload
    into a clean build context inside LXD. Overlay the context onto the app
    directory to update deployed files and preserve existing directory permissions.
-4. **Rebuild + restart** — build from the clean context, then start the stack with
-   the built image. The deploy removes both temporary directories on exit.
+4. **Rebuild + restart** — confirm that Compose resolves the clean build context,
+   build from it, then start the stack with the built image. The deploy attempts
+   to remove both temporary directories on exit.
 5. **Verify** — confirms `mai-gram` is `running` and scans the last log lines for
    `getUpdates` conflicts, `Unauthorized`, a missing API key, or tracebacks;
    fails with a rollback hint if the container or log check fails. After those

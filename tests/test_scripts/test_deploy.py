@@ -47,6 +47,7 @@ def _checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Pa
                 "DEPLOY_SSH_HOST=test-host",
                 "DEPLOY_LXD_CONTAINER=test-container",
                 "DEPLOY_APP_DIR=/srv/mai-telegram",
+                'DEPLOY_HDD_BACKUP_DIR="$DEPLOY_TEST_BACKUPS"',
                 "DEPLOY_SNAPSHOT_TIMEOUT=0",
             )
         )
@@ -74,6 +75,8 @@ def _checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Pa
     (app_dir / "server-only.txt").write_text("preserve\n", encoding="utf-8")
     build_dir = tmp_path / "build"
     build_dir.mkdir()
+    backups = tmp_path / "backups"
+    backups.mkdir()
     _write_mock_commands(mock_bin)
     monkeypatch.setenv("PATH", f"{mock_bin}:{os.environ['PATH']}")
     monkeypatch.setenv("DEPLOY_TEST_LOG", str(log))
@@ -81,6 +84,7 @@ def _checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Pa
     monkeypatch.setenv("DEPLOY_TEST_APP", str(app_dir))
     monkeypatch.setenv("DEPLOY_TEST_BUILD", str(build_dir))
     monkeypatch.setenv("DEPLOY_TEST_ARCHIVE", str(tmp_path / "archive.tar"))
+    monkeypatch.setenv("DEPLOY_TEST_BACKUPS", str(backups))
     return root, log
 
 
@@ -117,7 +121,28 @@ case "$command" in
     ;;
   *"ps -q --status running"*) printf 'service-id\\n' ;;
   *"ps --format"*) printf 'running\\n' ;;
-  *"sha256sum /tmp/data-"*) printf '%064d  backup.tar.gz\\n' 0 ;;
+  *"docker compose config"*)
+    if [[ "${DEPLOY_TEST_FAIL:-}" == "context override" ]]; then
+      printf '{\n  "context": "/srv/mai-telegram"\n}\n'
+    else
+      printf '{\n  "context": "/tmp/mai-gram-build.testTEST"\n}\n'
+    fi
+    ;;
+  *"sha256sum /tmp/data-"*) printf 'synthetic backup\\n' | sha256sum ;;
+  *"lxc file pull"*|*"ls -1t data-"*)
+    sudo() { "$@"; }
+    lxc() {
+      if [[ "$1 $2" == "file pull" ]]; then
+        if [[ "${DEPLOY_TEST_FAIL:-}" == "reject-backup" ]]; then
+          printf 'corrupt transfer\\n' > "$4"
+        else
+          printf 'synthetic backup\\n' > "$4"
+        fi
+      fi
+    }
+    export -f sudo lxc
+    bash -c "$command"
+    ;;
   *"logs --tail"*) printf '%s\\n' "${DEPLOY_TEST_LOGS:-clean logs}" >&2 ;;
   *"ps -q mai-gram"*) printf 'service-id\\n' ;;
   *"docker inspect"*) printf 'image-id\\n' ;;
@@ -172,6 +197,7 @@ def test_clean_checkout_archives_only_tracked_deploy_files(tmp_path, monkeypatch
     calls = (tmp_path / "calls.log").read_text(encoding="utf-8")
     assert "test-host:.deploy-staging/mai-telegram/mai-gram-stage.testTEST/" in calls
     assert "DEPLOY_BUILD_CONTEXT=/tmp/mai-gram-build.testTEST docker compose build" in calls
+    assert "ls -1t data-" in calls
     assert "rm -r -- /tmp/mai-gram-build.testTEST" in calls
     assert "rm -r -- '.deploy-staging/mai-telegram/mai-gram-stage.testTEST'" in calls
 
@@ -199,6 +225,35 @@ def test_invalid_deploy_fails_before_ssh(tmp_path, monkeypatch, condition, messa
     assert result.returncode != 0
     assert message in result.stderr
     assert not log.exists()
+
+
+# Value: protects=backup retention only sees verified transfers and keeps the requested count;
+# fails_when=bad data appears under a final name or a large count wraps the pruning offset;
+# why_new=the publish and prune boundaries were only covered through command stubs;
+# seam=none; no_claim=backup files and SHA validation are local, not produced by real LXD
+@pytest.mark.parametrize("corrupt_transfer", (True, False))
+def test_backup_publication_and_retention(tmp_path, monkeypatch, corrupt_transfer) -> None:
+    root, _ = _checkout(tmp_path, monkeypatch)
+    backups = tmp_path / "backups"
+    existing = backups / "data-20260101T000000Z.tar.gz"
+    existing.write_text("previous valid backup\n", encoding="utf-8")
+    with (root / "deploy.env").open("a", encoding="utf-8") as config:
+        config.write("DEPLOY_KEEP_BACKUPS=18446744073709551615\n")
+    if corrupt_transfer:
+        monkeypatch.setenv("DEPLOY_TEST_FAIL", "reject-backup")
+
+    result = _run_deploy(root)
+
+    assert existing.is_file()
+    if corrupt_transfer:
+        assert result.returncode != 0
+        assert list(backups.iterdir()) == [existing]
+    else:
+        assert result.returncode == 0, result.stderr
+        archives = set(backups.glob("data-*.tar.gz"))
+        assert len(archives) == 2
+        (current,) = archives - {existing}
+        assert current.with_name(f"{current.name}.sha256").is_file()
 
 
 @pytest.mark.parametrize(
@@ -234,6 +289,7 @@ def test_pre_copy_failure_restarts_service_and_lists_available_backup(
     ("failure", "logs", "diagnostic"),
     (
         ("docker compose build", "clean logs", "Deploy failed"),
+        ("context override", "clean logs", "Resolved build context does not match"),
         ("logs --tail", "clean logs", "Deploy failed"),
         ("", "Traceback", "Post-deploy log check failed"),
     ),
@@ -256,4 +312,6 @@ def test_post_copy_failure_shows_restore_point_without_restart(
     assert "Rollback options (snapshot:" in result.stderr
     assert "Data backup:" in result.stderr
     assert "Starting the previous service" not in result.stderr
-    assert "docker compose start mai-gram" not in log.read_text(encoding="utf-8")
+    calls = log.read_text(encoding="utf-8")
+    assert "docker compose start mai-gram" not in calls
+    assert "ls -1t data-" not in calls

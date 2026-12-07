@@ -4,9 +4,9 @@
 # This targets a setup where mai-telegram runs inside an LXD system container on
 # the remote host, as a nested Docker Compose stack (compose service `mai-gram`).
 # The deploy is a two-hop sync:
-#   1. rsync the checked-out Git commit to a staging dir on the remote host
-#   2. tar-pipe the staging dir into the container's app directory
-#   3. rebuild + restart the Docker Compose stack inside the container
+#   1. rsync the checked-out Git commit to a temporary staging directory
+#   2. unpack it into a clean build context and overlay the app directory
+#   3. build from the clean context and restart the Docker Compose stack
 #
 # Before any of that, a pre-deploy backup is taken:
 #   - a best-effort LXD (btrfs CoW) snapshot of the whole container, AND
@@ -17,8 +17,8 @@
 #
 # Production-only files are NEVER shipped and NEVER deleted on the server:
 #   - rsync excludes .env, config/bots.toml(.old), data/, deploy.env, caches
-#   - the in-container extraction uses plain `tar -x` (no --delete), so files
-#     that only exist on the server stay put.
+#   - the app overlay preserves files that only exist on the server and
+#     retains permissions on existing directories.
 #
 # All environment-specific values come from the gitignored `deploy.env` in the
 # repo root. Copy `deploy.env.example` to `deploy.env` and fill it in.
@@ -63,6 +63,7 @@ RESTART_ON_FAILURE=0
 SOURCE_DIR="$REPO_ROOT"
 REMOTE_STAGE=""
 BUILD_CONTEXT=""
+CONTAINER_BACKUP=""
 
 # Return SSH failures to the caller so the top-level ERR trap handles them.
 # shellcheck disable=SC2029
@@ -76,7 +77,10 @@ in_app() {
 }
 
 cleanup() {
-    trap - ERR
+    trap - ERR HUP INT TERM
+    if [[ -n "$CONTAINER_BACKUP" ]]; then
+        in_app "rm -f -- $CONTAINER_BACKUP" || warn "Could not remove temporary container backup."
+    fi
     if [[ -n "$BUILD_CONTEXT" ]]; then
         in_app "rm -r -- $BUILD_CONTEXT" || warn "Could not remove build context $BUILD_CONTEXT."
     fi
@@ -117,13 +121,15 @@ print_rollback_hint() {
 
 deploy_failed() {
     local status="$1"
+    trap - ERR HUP INT TERM
+    trap '' PIPE
     if [[ "$RESTART_ON_FAILURE" == 1 ]]; then
-        warn "Deployment failed before copying code. Starting the previous service."
+        warn "Deployment failed before copying code. Starting the previous service." || true
         in_app "docker compose start $COMPOSE_SERVICE" \
-            || warn "Could not start the previous service. Check its status on the server."
+            || warn "Could not start the previous service. Check its status on the server." || true
     fi
-    print_rollback_hint
-    warn "Deploy failed (exit $status). See errors above."
+    print_rollback_hint || true
+    warn "Deploy failed (exit $status). See errors above." || true
     exit "$status"
 }
 
@@ -202,8 +208,9 @@ in_app "docker compose stop $COMPOSE_SERVICE"
 
 log "Backing up data/ to $DEPLOY_HDD_BACKUP_DIR ..."
 on_host "sudo mkdir -p '$DEPLOY_HDD_BACKUP_DIR'"
-in_app "tar czf /tmp/data-$TS.tar.gz -C '$DEPLOY_APP_DIR' data/"
-archive_hash="$(in_app "sha256sum /tmp/data-$TS.tar.gz")"
+CONTAINER_BACKUP="/tmp/data-$TS.tar.gz"
+in_app "umask 077 && tar czf $CONTAINER_BACKUP -C '$DEPLOY_APP_DIR' data/"
+archive_hash="$(in_app "sha256sum $CONTAINER_BACKUP")"
 archive_hash="${archive_hash%% *}"
 if [[ ! "$archive_hash" =~ ^[0-9a-f]{64}$ ]]; then
     warn "Could not read the checksum of the in-container backup."
@@ -212,12 +219,14 @@ fi
 
 on_host "
     set -e
-    sudo lxc file pull '$DEPLOY_LXD_CONTAINER/tmp/data-$TS.tar.gz' '$DEPLOY_HDD_BACKUP_DIR/data-$TS.tar.gz'
+    umask 077
     cd '$DEPLOY_HDD_BACKUP_DIR'
-    printf '%s  %s\n' '$archive_hash' 'data-$TS.tar.gz' | sudo tee 'data-$TS.tar.gz.sha256' >/dev/null
-    sudo sha256sum -c 'data-$TS.tar.gz.sha256'
-    sudo lxc exec '$DEPLOY_LXD_CONTAINER' -- rm -f '/tmp/data-$TS.tar.gz'
-    ls -lh 'data-$TS.tar.gz'
+    trap 'sudo rm -f -- .data-$TS.tar.gz.partial .data-$TS.tar.gz.sha256.partial' EXIT
+    sudo lxc file pull '$DEPLOY_LXD_CONTAINER$CONTAINER_BACKUP' '.data-$TS.tar.gz.partial'
+    printf '%s  %s\n' '$archive_hash' '.data-$TS.tar.gz.partial' | sudo sha256sum -c -
+    printf '%s  %s\n' '$archive_hash' 'data-$TS.tar.gz' | sudo tee '.data-$TS.tar.gz.sha256.partial' >/dev/null
+    sudo mv -- '.data-$TS.tar.gz.sha256.partial' 'data-$TS.tar.gz.sha256'
+    sudo mv -- '.data-$TS.tar.gz.partial' 'data-$TS.tar.gz'
 "
 DATA_OK=1
 
@@ -273,11 +282,20 @@ RESTART_ON_FAILURE=0
 in_app "bash -o pipefail -c \"tar -C $BUILD_CONTEXT -cf - . | tar --no-overwrite-dir -xof -\""
 
 # ── Rebuild + restart ───────────────────────────────────────────────────────
+resolved_context="$(
+    in_app "DEPLOY_BUILD_CONTEXT=$BUILD_CONTEXT docker compose config --no-env-resolution --format json $COMPOSE_SERVICE" \
+        | awk -F '"' '$2 == "context" { print $4 }'
+)"
+if [[ "$resolved_context" != "$BUILD_CONTEXT" ]]; then
+    warn "Resolved build context does not match the staged release."
+    deploy_failed 1
+fi
+
 log "Building image ..."
 in_app "DEPLOY_BUILD_CONTEXT=$BUILD_CONTEXT docker compose build"
 
 log "Restarting stack ..."
-in_app "docker compose up -d --no-build"
+in_app "docker compose up -d --no-build --pull never"
 
 log "Stack status:"
 in_app "docker compose ps"
@@ -317,22 +335,20 @@ container_id="$(in_app "docker compose ps -q $COMPOSE_SERVICE")"
 [[ -n "$container_id" ]] || deploy_failed 1
 image_id="$(in_app "docker inspect --format \"{{.Image}}\" $container_id")"
 log "Uploaded $source_description | Running image: $image_id"
+trap - ERR HUP INT TERM
 
 # Keep restore points from failed deployments until the service passes verification.
 log "Pruning old backups (keeping newest $DEPLOY_KEEP_BACKUPS) ..."
 on_host "
-    snaps=\$(sudo lxc info '$DEPLOY_LXD_CONTAINER' | sed -n '/Snapshots:/,\$p' \
-        | grep -oE 'pre-deploy-[0-9TZ]+' | sort)
-    total=\$(printf '%s\n' \$snaps | grep -c . || true)
-    if [ \"\$total\" -gt $DEPLOY_KEEP_BACKUPS ]; then
-        printf '%s\n' \$snaps | head -n \$((total - $DEPLOY_KEEP_BACKUPS)) | while read -r s; do
-            [ -n \"\$s\" ] && sudo lxc delete '$DEPLOY_LXD_CONTAINER/'\"\$s\"
-        done
-    fi
+    sudo lxc info '$DEPLOY_LXD_CONTAINER' | sed -n '/Snapshots:/,\$p' \
+        | grep -oE 'pre-deploy-[0-9TZ]+' | sort -r \
+        | awk -v keep='$DEPLOY_KEEP_BACKUPS' 'NR > keep' | while read -r s; do
+        sudo lxc delete '$DEPLOY_LXD_CONTAINER/'\"\$s\"
+    done
 " || warn "Could not prune old LXD snapshots."
 on_host "
     cd '$DEPLOY_HDD_BACKUP_DIR' 2>/dev/null || exit 0
-    ls -1t data-*.tar.gz 2>/dev/null | tail -n +\$(($DEPLOY_KEEP_BACKUPS + 1)) | while read -r f; do
+    ls -1t data-*.tar.gz 2>/dev/null | awk -v keep='$DEPLOY_KEEP_BACKUPS' 'NR > keep' | while read -r f; do
         sudo rm -f \"\$f\" \"\$f.sha256\"
     done
 " || warn "Could not prune old data backups."
