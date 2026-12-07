@@ -135,6 +135,7 @@ deploy_failed() {
 
 # ── Pre-flight ────────────────────────────────────────────────────────────
 log "Pre-flight checks ..."
+command -v python3 >/dev/null || die "Python 3 is required on the deploy machine."
 trap cleanup EXIT
 
 revision="$(git -C "$REPO_ROOT" rev-parse --verify 'HEAD^{commit}')"
@@ -282,11 +283,18 @@ RESTART_ON_FAILURE=0
 in_app "bash -o pipefail -c \"tar -C $BUILD_CONTEXT -cf - . | tar --no-overwrite-dir -xof -\""
 
 # ── Rebuild + restart ───────────────────────────────────────────────────────
-resolved_context="$(
-    in_app "DEPLOY_BUILD_CONTEXT=$BUILD_CONTEXT docker compose config --no-env-resolution --format json $COMPOSE_SERVICE" \
-        | awk -F '"' '$2 == "context" { print $4 }'
-)"
-if [[ "$resolved_context" != "$BUILD_CONTEXT" ]]; then
+if ! in_app "DEPLOY_BUILD_CONTEXT=$BUILD_CONTEXT docker compose config --no-env-resolution --format json $COMPOSE_SERVICE" \
+        | python3 -c '
+import json
+import sys
+
+try:
+    context = json.load(sys.stdin)["services"][sys.argv[1]]["build"]["context"]
+except (KeyError, TypeError, ValueError):
+    sys.exit(1)
+if context != sys.argv[2]:
+    sys.exit(1)
+' "$COMPOSE_SERVICE" "$BUILD_CONTEXT"; then
     warn "Resolved build context does not match the staged release."
     deploy_failed 1
 fi
@@ -332,8 +340,15 @@ if grep -qiE 'terminated by other getUpdates|Unauthorized|invalid token|OPENROUT
 fi
 
 container_id="$(in_app "docker compose ps -q $COMPOSE_SERVICE")"
-[[ -n "$container_id" ]] || deploy_failed 1
+if [[ ! "$container_id" =~ ^[0-9a-f]{12,64}$ ]]; then
+    warn "Expected a single Docker container ID for '$COMPOSE_SERVICE'."
+    deploy_failed 1
+fi
 image_id="$(in_app "docker inspect --format \"{{.Image}}\" $container_id")"
+if [[ ! "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+    warn "Unexpected Docker image ID for '$COMPOSE_SERVICE'."
+    deploy_failed 1
+fi
 log "Uploaded $source_description | Running image: $image_id"
 trap - ERR HUP INT TERM
 

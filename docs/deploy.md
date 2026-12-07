@@ -57,8 +57,9 @@ fallback; the bind mount overlays it at runtime.)
 ## Prerequisites
 
 - `ssh <your-host>` works and the host has passwordless `sudo` (for `lxc`).
-- The deploy machine and SSH host need rsync. The SSH host and LXD container
-  need Bash and GNU tar. The LXD container needs Docker Compose.
+- The deploy machine needs Python 3 and rsync. The SSH host needs rsync. Both
+  the SSH host and LXD container need Bash and GNU tar. The LXD container needs
+  Docker Compose.
 
 ## First-time setup
 

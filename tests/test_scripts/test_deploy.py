@@ -122,11 +122,19 @@ case "$command" in
   *"ps -q --status running"*) printf 'service-id\\n' ;;
   *"ps --format"*) printf 'running\\n' ;;
   *"docker compose config"*)
+    build_context=/tmp/mai-gram-build.testTEST
     if [[ "${DEPLOY_TEST_FAIL:-}" == "context override" ]]; then
-      printf '{\n  "context": "/srv/mai-telegram"\n}\n'
-    else
-      printf '{\n  "context": "/tmp/mai-gram-build.testTEST"\n}\n'
+      build_context=/srv/mai-telegram
     fi
+    printf '%s\\n' '{"services":{"mai-gram":{"build":{'
+    printf '  "context": "%s"\\n' "$build_context"
+    printf '%s\\n' '}'
+    if [[ -n "${DEPLOY_TEST_CONTEXT_LABEL:-}" ]]; then
+      printf '%s\\n' ',"labels":{'
+      printf '  "context": "%s"\\n' "$DEPLOY_TEST_CONTEXT_LABEL"
+      printf '%s\\n' '}'
+    fi
+    printf '%s\\n' '}}}'
     ;;
   *"sha256sum /tmp/data-"*) printf 'synthetic backup\\n' | sha256sum ;;
   *"lxc file pull"*|*"ls -1t data-"*)
@@ -144,8 +152,14 @@ case "$command" in
     bash -c "$command"
     ;;
   *"logs --tail"*) printf '%s\\n' "${DEPLOY_TEST_LOGS:-clean logs}" >&2 ;;
-  *"ps -q mai-gram"*) printf 'service-id\\n' ;;
-  *"docker inspect"*) printf 'image-id\\n' ;;
+  *"ps -q mai-gram"*) printf '%s\\n' "${DEPLOY_TEST_CONTAINER_ID-abcdef123456}" ;;
+  *"docker inspect"*)
+    if [[ -v DEPLOY_TEST_IMAGE_ID ]]; then
+      printf '%s\\n' "$DEPLOY_TEST_IMAGE_ID"
+    else
+      printf 'sha256:%064d\\n' 1
+    fi
+    ;;
 esac
 """,
         encoding="utf-8",
@@ -180,6 +194,7 @@ def _run_deploy(root: Path) -> subprocess.CompletedProcess[str]:
 
 def test_clean_checkout_archives_only_tracked_deploy_files(tmp_path, monkeypatch) -> None:
     root, _ = _checkout(tmp_path, monkeypatch)
+    monkeypatch.setenv("DEPLOY_TEST_CONTEXT_LABEL", "production")
 
     result = _run_deploy(root)
 
@@ -193,7 +208,7 @@ def test_clean_checkout_archives_only_tracked_deploy_files(tmp_path, monkeypatch
     assert (tmp_path / "build" / "tracked.txt").is_file()
     assert not (tmp_path / "build" / "server-only.txt").exists()
     assert "Uploaded Git commit " in result.stdout
-    assert "Running image: image-id" in result.stdout
+    assert f"Running image: sha256:{1:064d}" in result.stdout
     calls = (tmp_path / "calls.log").read_text(encoding="utf-8")
     assert "test-host:.deploy-staging/mai-telegram/mai-gram-stage.testTEST/" in calls
     assert "DEPLOY_BUILD_CONTEXT=/tmp/mai-gram-build.testTEST docker compose build" in calls
@@ -315,3 +330,30 @@ def test_post_copy_failure_shows_restore_point_without_restart(
     calls = log.read_text(encoding="utf-8")
     assert "docker compose start mai-gram" not in calls
     assert "ls -1t data-" not in calls
+
+
+# Value: protects=only one validated container ID reaches the inspection command;
+# fails_when=the script interpolates an unvalidated response from Compose;
+# why_new=successful inspection did not exercise missing or malformed identifiers;
+# seam=none; no_claim=SSH and Docker remain test fixtures
+@pytest.mark.parametrize("container_id", ("", "unknown", "abcdef123456\nfedcba654321"))
+def test_invalid_container_id_never_reaches_inspect(tmp_path, monkeypatch, container_id) -> None:
+    root, log = _checkout(tmp_path, monkeypatch)
+    monkeypatch.setenv("DEPLOY_TEST_CONTAINER_ID", container_id)
+
+    result = _run_deploy(root)
+
+    assert result.returncode != 0
+    assert "Expected a single Docker container ID" in result.stderr
+    assert "docker inspect" not in log.read_text(encoding="utf-8")
+
+
+def test_invalid_image_id_is_not_reported_as_running_image(tmp_path, monkeypatch) -> None:
+    root, _ = _checkout(tmp_path, monkeypatch)
+    monkeypatch.setenv("DEPLOY_TEST_IMAGE_ID", "unverified-image-id")
+
+    result = _run_deploy(root)
+
+    assert result.returncode != 0
+    assert "Unexpected Docker image ID" in result.stderr
+    assert "unverified-image-id" not in result.stdout
