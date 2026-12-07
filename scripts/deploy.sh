@@ -49,6 +49,8 @@ DEPLOY_HDD_BACKUP_DIR="${DEPLOY_HDD_BACKUP_DIR:-/var/backups/mai-telegram}"
 # only bounds how long we wait before giving up and continuing best-effort (the
 # portable data/ tarball is the primary rollback artifact). See docs/deploy.md.
 DEPLOY_SNAPSHOT_TIMEOUT="${DEPLOY_SNAPSHOT_TIMEOUT:-120}"
+[[ "$DEPLOY_KEEP_BACKUPS" =~ ^[1-9][0-9]*$ ]] \
+    || die "DEPLOY_KEEP_BACKUPS must be a positive integer."
 
 # Compose service name inside the container (must match docker-compose.yml).
 COMPOSE_SERVICE="mai-gram"
@@ -59,6 +61,8 @@ SNAP_OK=0   # set to 1 once the LXD snapshot is confirmed to exist
 DATA_OK=0
 RESTART_ON_FAILURE=0
 SOURCE_DIR="$REPO_ROOT"
+REMOTE_STAGE=""
+BUILD_CONTEXT=""
 
 # Return SSH failures to the caller so the top-level ERR trap handles them.
 # shellcheck disable=SC2029
@@ -69,6 +73,19 @@ in_app() {
     # shellcheck disable=SC2029
     ssh "$DEPLOY_SSH_HOST" \
         "sudo lxc exec '$DEPLOY_LXD_CONTAINER' -- sh -c 'cd \"$DEPLOY_APP_DIR\" && $1'" || return
+}
+
+cleanup() {
+    trap - ERR
+    if [[ -n "$BUILD_CONTEXT" ]]; then
+        in_app "rm -r -- $BUILD_CONTEXT" || warn "Could not remove build context $BUILD_CONTEXT."
+    fi
+    if [[ -n "$REMOTE_STAGE" ]]; then
+        on_host "rm -r -- '$REMOTE_STAGE'" || warn "Could not remove staging dir $REMOTE_STAGE."
+    fi
+    if [[ "$SOURCE_DIR" != "$REPO_ROOT" ]]; then
+        rm -rf -- "$SOURCE_DIR" || warn "Could not remove local source archive $SOURCE_DIR."
+    fi
 }
 
 print_rollback_hint() {
@@ -112,6 +129,7 @@ deploy_failed() {
 
 # ── Pre-flight ────────────────────────────────────────────────────────────
 log "Pre-flight checks ..."
+trap cleanup EXIT
 
 revision="$(git -C "$REPO_ROOT" rev-parse --verify 'HEAD^{commit}')"
 source_description="Git commit $revision"
@@ -122,7 +140,6 @@ else
     changes="$(git -C "$REPO_ROOT" status --porcelain --untracked-files=normal)"
     [[ -z "$changes" ]] || die "Working tree is dirty. Use a clean checkout before deploying."
     SOURCE_DIR="$(mktemp -d)"
-    trap 'rm -rf -- "$SOURCE_DIR"' EXIT
     git -C "$REPO_ROOT" archive "$revision" | tar -xf - -C "$SOURCE_DIR"
     log "Deploying $source_description."
 fi
@@ -167,6 +184,9 @@ else
 fi
 
 trap 'deploy_failed "$?"' ERR
+trap 'deploy_failed 129' HUP
+trap 'deploy_failed 130' INT
+trap 'deploy_failed 143' TERM
 
 # For the portable HDD tarball we want a clean, quiescent copy. sqlite3 is not
 # installed in the container, so instead of an online .backup we briefly stop
@@ -183,36 +203,23 @@ in_app "docker compose stop $COMPOSE_SERVICE"
 log "Backing up data/ to $DEPLOY_HDD_BACKUP_DIR ..."
 on_host "sudo mkdir -p '$DEPLOY_HDD_BACKUP_DIR'"
 in_app "tar czf /tmp/data-$TS.tar.gz -C '$DEPLOY_APP_DIR' data/"
+archive_hash="$(in_app "sha256sum /tmp/data-$TS.tar.gz")"
+archive_hash="${archive_hash%% *}"
+if [[ ! "$archive_hash" =~ ^[0-9a-f]{64}$ ]]; then
+    warn "Could not read the checksum of the in-container backup."
+    deploy_failed 1
+fi
 
 on_host "
     set -e
     sudo lxc file pull '$DEPLOY_LXD_CONTAINER/tmp/data-$TS.tar.gz' '$DEPLOY_HDD_BACKUP_DIR/data-$TS.tar.gz'
-    sudo lxc exec '$DEPLOY_LXD_CONTAINER' -- rm -f '/tmp/data-$TS.tar.gz'
     cd '$DEPLOY_HDD_BACKUP_DIR'
-    sudo sha256sum 'data-$TS.tar.gz' | sudo tee 'data-$TS.tar.gz.sha256' >/dev/null
+    printf '%s  %s\n' '$archive_hash' 'data-$TS.tar.gz' | sudo tee 'data-$TS.tar.gz.sha256' >/dev/null
     sudo sha256sum -c 'data-$TS.tar.gz.sha256'
+    sudo lxc exec '$DEPLOY_LXD_CONTAINER' -- rm -f '/tmp/data-$TS.tar.gz'
     ls -lh 'data-$TS.tar.gz'
 "
 DATA_OK=1
-
-# Prune old pre-deploy snapshots and HDD tarballs (keep newest N).
-log "Pruning old backups (keeping newest $DEPLOY_KEEP_BACKUPS) ..."
-on_host "
-    snaps=\$(sudo lxc info '$DEPLOY_LXD_CONTAINER' | sed -n '/Snapshots:/,\$p' \
-        | grep -oE 'pre-deploy-[0-9TZ]+' | sort)
-    total=\$(printf '%s\n' \$snaps | grep -c . || true)
-    if [ \"\$total\" -gt $DEPLOY_KEEP_BACKUPS ]; then
-        printf '%s\n' \$snaps | head -n \$((total - $DEPLOY_KEEP_BACKUPS)) | while read -r s; do
-            [ -n \"\$s\" ] && sudo lxc delete '$DEPLOY_LXD_CONTAINER/'\"\$s\"
-        done
-    fi
-"
-on_host "
-    cd '$DEPLOY_HDD_BACKUP_DIR' 2>/dev/null || exit 0
-    ls -1t data-*.tar.gz 2>/dev/null | tail -n +\$(($DEPLOY_KEEP_BACKUPS + 1)) | while read -r f; do
-        sudo rm -f \"\$f\" \"\$f.sha256\"
-    done
-"
 
 # ── Sync code ───────────────────────────────────────────────────────────────
 RSYNC_EXCLUDES=(
@@ -242,20 +249,35 @@ RSYNC_EXCLUDES=(
     --exclude='tmp/'
 )
 
-log "Syncing deploy files to $DEPLOY_SSH_HOST:$DEPLOY_STAGING_DIR ..."
-on_host "mkdir -p '$DEPLOY_STAGING_DIR'"
-rsync -az --delete "${RSYNC_EXCLUDES[@]}" "$SOURCE_DIR/" "$DEPLOY_SSH_HOST:$DEPLOY_STAGING_DIR/"
+stage_prefix="$DEPLOY_STAGING_DIR/mai-gram-stage."
+stage="$(on_host "mkdir -p '$DEPLOY_STAGING_DIR' && mktemp -d '${stage_prefix}XXXXXXXX'")"
+if [[ "$stage" != "$stage_prefix"* || ! "${stage#"$stage_prefix"}" =~ ^[[:alnum:]]{8}$ ]]; then
+    warn "Unexpected temporary staging path from the deploy host."
+    deploy_failed 1
+fi
+REMOTE_STAGE="$stage"
+
+log "Syncing deploy files to $DEPLOY_SSH_HOST:$REMOTE_STAGE ..."
+rsync -az "${RSYNC_EXCLUDES[@]}" "$SOURCE_DIR/" "$DEPLOY_SSH_HOST:$REMOTE_STAGE/"
+
+context="$(in_app "mktemp -d /tmp/mai-gram-build.XXXXXXXX")"
+if [[ ! "$context" =~ ^/tmp/mai-gram-build\.[[:alnum:]]{8}$ ]]; then
+    warn "Unexpected temporary build path from the LXD container."
+    deploy_failed 1
+fi
+BUILD_CONTEXT="$context"
+on_host "bash -o pipefail -c \"tar -C '$REMOTE_STAGE' -cf - . | sudo lxc exec '$DEPLOY_LXD_CONTAINER' -- tar -C '$BUILD_CONTEXT' -xof -\""
 
 log "Copying code into '$DEPLOY_LXD_CONTAINER' at $DEPLOY_APP_DIR (server-only files preserved) ..."
 RESTART_ON_FAILURE=0
-on_host "tar -C '$DEPLOY_STAGING_DIR' -cf - . | sudo lxc exec '$DEPLOY_LXD_CONTAINER' -- tar -C '$DEPLOY_APP_DIR' -xof -"
+in_app "bash -o pipefail -c \"tar -C $BUILD_CONTEXT -cf - . | tar --no-overwrite-dir -xof -\""
 
 # ── Rebuild + restart ───────────────────────────────────────────────────────
 log "Building image ..."
-in_app "docker compose build"
+in_app "DEPLOY_BUILD_CONTEXT=$BUILD_CONTEXT docker compose build"
 
 log "Restarting stack ..."
-in_app "docker compose up -d"
+in_app "docker compose up -d --no-build"
 
 log "Stack status:"
 in_app "docker compose ps"
@@ -278,8 +300,13 @@ if [ "$state" != "running" ]; then
 fi
 
 log "Service is running. Recent logs:"
-logs="$(in_app "docker compose logs --tail 40 $COMPOSE_SERVICE")"
-echo "$logs"
+if logs="$(in_app "docker compose logs --tail 40 $COMPOSE_SERVICE" 2>&1)"; then
+    printf '%s\n' "$logs"
+else
+    status=$?
+    printf '%s\n' "$logs" >&2
+    deploy_failed "$status"
+fi
 if grep -qiE 'terminated by other getUpdates|Unauthorized|invalid token|OPENROUTER_API_KEY|Traceback' <<<"$logs"; then
     warn "Found suspicious lines in the logs above."
     print_rollback_hint
@@ -289,7 +316,26 @@ fi
 container_id="$(in_app "docker compose ps -q $COMPOSE_SERVICE")"
 [[ -n "$container_id" ]] || deploy_failed 1
 image_id="$(in_app "docker inspect --format \"{{.Image}}\" $container_id")"
-log "Source: $source_description | Running image: $image_id"
+log "Uploaded $source_description | Running image: $image_id"
+
+# Keep restore points from failed deployments until the service passes verification.
+log "Pruning old backups (keeping newest $DEPLOY_KEEP_BACKUPS) ..."
+on_host "
+    snaps=\$(sudo lxc info '$DEPLOY_LXD_CONTAINER' | sed -n '/Snapshots:/,\$p' \
+        | grep -oE 'pre-deploy-[0-9TZ]+' | sort)
+    total=\$(printf '%s\n' \$snaps | grep -c . || true)
+    if [ \"\$total\" -gt $DEPLOY_KEEP_BACKUPS ]; then
+        printf '%s\n' \$snaps | head -n \$((total - $DEPLOY_KEEP_BACKUPS)) | while read -r s; do
+            [ -n \"\$s\" ] && sudo lxc delete '$DEPLOY_LXD_CONTAINER/'\"\$s\"
+        done
+    fi
+" || warn "Could not prune old LXD snapshots."
+on_host "
+    cd '$DEPLOY_HDD_BACKUP_DIR' 2>/dev/null || exit 0
+    ls -1t data-*.tar.gz 2>/dev/null | tail -n +\$(($DEPLOY_KEEP_BACKUPS + 1)) | while read -r f; do
+        sudo rm -f \"\$f\" \"\$f.sha256\"
+    done
+" || warn "Could not prune old data backups."
 
 if [ "$SNAP_OK" = "1" ]; then
     log "Deploy complete. Snapshot: $SNAPSHOT  |  HDD backup: $DEPLOY_HDD_BACKUP_DIR/data-$TS.tar.gz"

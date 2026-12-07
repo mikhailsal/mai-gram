@@ -23,6 +23,18 @@ def _run_command(*args, **kwargs):
 # executable coverage; seam=none; no_claim=real SSH, LXD, rsync, and Docker behavior
 # are mocked
 def _checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
+    for name in (
+        "GIT_DIR",
+        "GIT_COMMON_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    for name in tuple(os.environ):
+        if name.startswith("DEPLOY_"):
+            monkeypatch.delenv(name)
     root = tmp_path / "checkout"
     (root / "scripts").mkdir(parents=True)
     shutil.copy2(Path(__file__).resolve().parents[2] / "scripts" / "deploy.sh", root / "scripts")
@@ -56,10 +68,19 @@ def _checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Pa
     mock_bin.mkdir()
     log = tmp_path / "calls.log"
     manifest = tmp_path / "archive-files.txt"
+    app_dir = tmp_path / "app"
+    app_dir.mkdir()
+    app_dir.chmod(0o755)
+    (app_dir / "server-only.txt").write_text("preserve\n", encoding="utf-8")
+    build_dir = tmp_path / "build"
+    build_dir.mkdir()
     _write_mock_commands(mock_bin)
     monkeypatch.setenv("PATH", f"{mock_bin}:{os.environ['PATH']}")
     monkeypatch.setenv("DEPLOY_TEST_LOG", str(log))
     monkeypatch.setenv("DEPLOY_TEST_MANIFEST", str(manifest))
+    monkeypatch.setenv("DEPLOY_TEST_APP", str(app_dir))
+    monkeypatch.setenv("DEPLOY_TEST_BUILD", str(build_dir))
+    monkeypatch.setenv("DEPLOY_TEST_ARCHIVE", str(tmp_path / "archive.tar"))
     return root, log
 
 
@@ -74,9 +95,30 @@ if [[ -n "${DEPLOY_TEST_FAIL:-}" && "$command" == *"$DEPLOY_TEST_FAIL"* ]]; then
 fi
 case "$command" in
   *"lxc list"*) printf 'RUNNING\\n' ;;
+  *"mktemp -d "*"/mai-gram-stage."*)
+    printf '.deploy-staging/mai-telegram/mai-gram-stage.testTEST\\n'
+    ;;
+  *"mktemp -d /tmp/mai-gram-build."*) printf '/tmp/mai-gram-build.testTEST\\n' ;;
+  *"tar -C "*"/tmp/mai-gram-build.testTEST"*"-cf - ."*)
+    flags=(-xof -)
+    if [[ "$command" == *"--no-overwrite-dir"* ]]; then flags+=(--no-overwrite-dir); fi
+    tar -C "$DEPLOY_TEST_BUILD" -cf - . | tar -C "$DEPLOY_TEST_APP" "${flags[@]}"
+    ;;
+  *" -cf - . | sudo lxc exec "*)
+    if [[ "$command" == *"bash -o pipefail"* ]]; then set -o pipefail; fi
+    target="$DEPLOY_TEST_APP"
+    if [[ "$command" == *"/tmp/mai-gram-build.testTEST"* ]]; then
+      target="$DEPLOY_TEST_BUILD"
+    fi
+    (
+      cat "$DEPLOY_TEST_ARCHIVE"
+      if [[ "${DEPLOY_TEST_FAIL:-}" == "tar producer" ]]; then exit 2; fi
+    ) | tar -C "$target" -xof -
+    ;;
   *"ps -q --status running"*) printf 'service-id\\n' ;;
   *"ps --format"*) printf 'running\\n' ;;
-  *"logs --tail"*) printf '%s\\n' "${DEPLOY_TEST_LOGS:-clean logs}" ;;
+  *"sha256sum /tmp/data-"*) printf '%064d  backup.tar.gz\\n' 0 ;;
+  *"logs --tail"*) printf '%s\\n' "${DEPLOY_TEST_LOGS:-clean logs}" >&2 ;;
   *"ps -q mai-gram"*) printf 'service-id\\n' ;;
   *"docker inspect"*) printf 'image-id\\n' ;;
 esac
@@ -88,8 +130,10 @@ esac
 set -eu
 printf 'rsync %s\\n' "$*" >> "$DEPLOY_TEST_LOG"
 if [[ "${DEPLOY_TEST_FAIL:-}" == "rsync" ]]; then exit 1; fi
+if [[ "${DEPLOY_TEST_FAIL:-}" == "signal" ]]; then kill -TERM "$PPID"; exit 0; fi
 source_dir="${@: -2:1}"
 find "$source_dir" -type f -printf '%P\\n' | sort > "$DEPLOY_TEST_MANIFEST"
+tar -C "$source_dir" -cf "$DEPLOY_TEST_ARCHIVE" .
 """,
         encoding="utf-8",
     )
@@ -119,19 +163,41 @@ def test_clean_checkout_archives_only_tracked_deploy_files(tmp_path, monkeypatch
     assert "tracked.txt" in archive_files
     assert "ignored.txt" not in archive_files
     assert "deploy.env" not in archive_files
+    assert (tmp_path / "app").stat().st_mode & 0o777 == 0o755
+    assert (tmp_path / "app" / "server-only.txt").is_file()
+    assert (tmp_path / "build" / "tracked.txt").is_file()
+    assert not (tmp_path / "build" / "server-only.txt").exists()
+    assert "Uploaded Git commit " in result.stdout
+    assert "Running image: image-id" in result.stdout
+    calls = (tmp_path / "calls.log").read_text(encoding="utf-8")
+    assert "test-host:.deploy-staging/mai-telegram/mai-gram-stage.testTEST/" in calls
+    assert "DEPLOY_BUILD_CONTEXT=/tmp/mai-gram-build.testTEST docker compose build" in calls
+    assert "rm -r -- /tmp/mai-gram-build.testTEST" in calls
+    assert "rm -r -- '.deploy-staging/mai-telegram/mai-gram-stage.testTEST'" in calls
 
 
-# Value: protects=dirty checkouts stop before any SSH connection; fails_when=the dirty
-# guard moves after preflight; why_new=new clean-archive policy needs boundary coverage;
+# Value: protects=dirty checkouts and invalid retention stop before SSH; fails_when=a
+# validation moves after preflight; why_new=the deploy needs coverage at the SSH boundary;
 # seam=none; no_claim=Git's status command is real but remote connectivity is mocked
-def test_dirty_checkout_fails_before_ssh(tmp_path, monkeypatch) -> None:
+@pytest.mark.parametrize(
+    ("condition", "message"),
+    (
+        ("dirty", "Working tree is dirty"),
+        ("retention", "DEPLOY_KEEP_BACKUPS must be a positive integer"),
+    ),
+)
+def test_invalid_deploy_fails_before_ssh(tmp_path, monkeypatch, condition, message) -> None:
     root, log = _checkout(tmp_path, monkeypatch)
-    (root / "tracked.txt").write_text("changed\n", encoding="utf-8")
+    if condition == "dirty":
+        (root / "tracked.txt").write_text("changed\n", encoding="utf-8")
+    else:
+        with (root / "deploy.env").open("a", encoding="utf-8") as config:
+            config.write("DEPLOY_KEEP_BACKUPS=0\n")
 
     result = _run_deploy(root)
 
     assert result.returncode != 0
-    assert "Working tree is dirty" in result.stderr
+    assert message in result.stderr
     assert not log.exists()
 
 
@@ -139,7 +205,10 @@ def test_dirty_checkout_fails_before_ssh(tmp_path, monkeypatch) -> None:
     ("failure", "expected_backup", "unexpected_backup"),
     (
         ("lxc file pull", "Rollback options (snapshot:", "Data backup:"),
+        ("sha256sum -c", "Rollback options (snapshot:", "Data backup:"),
         ("rsync", "Data backup:", "no LXD snapshot was captured"),
+        ("tar producer", "Data backup:", "no LXD snapshot was captured"),
+        ("signal", "Data backup:", "no LXD snapshot was captured"),
     ),
 )
 # Value: protects=pre-copy failures restore a previously running service and advertise
@@ -162,15 +231,19 @@ def test_pre_copy_failure_restarts_service_and_lists_available_backup(
 
 
 @pytest.mark.parametrize(
-    ("failure", "logs"),
-    (("docker compose build", "clean logs"), ("logs --tail", "Traceback")),
+    ("failure", "logs", "diagnostic"),
+    (
+        ("docker compose build", "clean logs", "Deploy failed"),
+        ("logs --tail", "clean logs", "Deploy failed"),
+        ("", "Traceback", "Post-deploy log check failed"),
+    ),
 )
 # Value: protects=post-copy build and verification failures retain rollback guidance without
 # starting an obsolete service; fails_when=restart state is not cleared after copy; why_new=
 # build and log checks are distinct new failure boundaries; seam=none; no_claim=real
 # Compose lifecycle and log parsing are mocked
 def test_post_copy_failure_shows_restore_point_without_restart(
-    tmp_path, monkeypatch, failure, logs
+    tmp_path, monkeypatch, failure, logs, diagnostic
 ) -> None:
     root, log = _checkout(tmp_path, monkeypatch)
     monkeypatch.setenv("DEPLOY_TEST_FAIL", failure)
@@ -179,6 +252,7 @@ def test_post_copy_failure_shows_restore_point_without_restart(
     result = _run_deploy(root)
 
     assert result.returncode != 0
+    assert diagnostic in result.stderr
     assert "Rollback options (snapshot:" in result.stderr
     assert "Data backup:" in result.stderr
     assert "Starting the previous service" not in result.stderr

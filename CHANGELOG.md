@@ -17,7 +17,7 @@ All notable changes to mai-gram are documented here.
 
 ### Changed
 
-- Deploy from a clean Git checkout by default. The deploy reports the source commit and running image ID.
+- Deploy from a clean Git checkout by default and build in a fresh Docker context. The deploy reports the uploaded commit and running image ID.
 - Run strict checks, offline coverage, and live provider tests in GitHub Actions. Check the package version against the latest changelog release during CI.
 
 ### Fixed
