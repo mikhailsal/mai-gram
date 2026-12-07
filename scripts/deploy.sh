@@ -4,7 +4,7 @@
 # This targets a setup where mai-telegram runs inside an LXD system container on
 # the remote host, as a nested Docker Compose stack (compose service `mai-gram`).
 # The deploy is a two-hop sync:
-#   1. rsync the local working tree to a staging dir on the remote host
+#   1. rsync the checked-out Git commit to a staging dir on the remote host
 #   2. tar-pipe the staging dir into the container's app directory
 #   3. rebuild + restart the Docker Compose stack inside the container
 #
@@ -56,17 +56,25 @@ COMPOSE_SERVICE="mai-gram"
 TS="$(date -u +%Y%m%dT%H%M%SZ)"
 SNAPSHOT="pre-deploy-$TS"
 SNAP_OK=0   # set to 1 once the LXD snapshot is confirmed to exist
+DATA_OK=0
+RESTART_ON_FAILURE=0
+SOURCE_DIR="$REPO_ROOT"
 
-# Helper: run a shell command on the remote host.
-on_host() { ssh "$DEPLOY_SSH_HOST" "$1"; }
+# Return SSH failures to the caller so the top-level ERR trap handles them.
+# shellcheck disable=SC2029
+on_host() { ssh "$DEPLOY_SSH_HOST" "$1" || return; }
 
 # Helper: run a shell command inside the container's app dir.
 in_app() {
+    # shellcheck disable=SC2029
     ssh "$DEPLOY_SSH_HOST" \
-        "sudo lxc exec '$DEPLOY_LXD_CONTAINER' -- sh -c 'cd \"$DEPLOY_APP_DIR\" && $1'"
+        "sudo lxc exec '$DEPLOY_LXD_CONTAINER' -- sh -c 'cd \"$DEPLOY_APP_DIR\" && $1'" || return
 }
 
 print_rollback_hint() {
+    if [[ "$SNAP_OK" != 1 && "$DATA_OK" != 1 ]]; then
+        return
+    fi
     {
         echo
         echo "────────────────────────────────────────────────────────────────────────"
@@ -82,16 +90,42 @@ print_rollback_hint() {
             echo "Rollback options (no LXD snapshot was captured this run):"
             echo
         fi
-        echo "  Restore data/ only (chat history) from the HDD tarball:"
-        echo "    ssh $DEPLOY_SSH_HOST 'sudo lxc file push \\"
-        echo "        $DEPLOY_HDD_BACKUP_DIR/data-$TS.tar.gz $DEPLOY_LXD_CONTAINER/tmp/ && \\"
-        echo "        sudo lxc exec $DEPLOY_LXD_CONTAINER -- tar xzf /tmp/data-$TS.tar.gz -C $DEPLOY_APP_DIR'"
+        if [[ "$DATA_OK" == 1 ]]; then
+            echo "  Data backup: $DEPLOY_HDD_BACKUP_DIR/data-$TS.tar.gz"
+            echo "  For a data-only restore, follow the rollback steps in docs/deploy.md."
+        fi
         echo "────────────────────────────────────────────────────────────────────────"
     } >&2
 }
 
+deploy_failed() {
+    local status="$1"
+    if [[ "$RESTART_ON_FAILURE" == 1 ]]; then
+        warn "Deployment failed before copying code. Starting the previous service."
+        in_app "docker compose start $COMPOSE_SERVICE" \
+            || warn "Could not start the previous service. Check its status on the server."
+    fi
+    print_rollback_hint
+    warn "Deploy failed (exit $status). See errors above."
+    exit "$status"
+}
+
 # ── Pre-flight ────────────────────────────────────────────────────────────
 log "Pre-flight checks ..."
+
+revision="$(git -C "$REPO_ROOT" rev-parse --verify 'HEAD^{commit}')"
+source_description="Git commit $revision"
+if [[ "$DEPLOY_ALLOW_DIRTY" == 1 ]]; then
+    source_description="working tree based on $revision"
+    warn "Deploying the $source_description (DEPLOY_ALLOW_DIRTY=1)."
+else
+    changes="$(git -C "$REPO_ROOT" status --porcelain --untracked-files=normal)"
+    [[ -z "$changes" ]] || die "Working tree is dirty. Use a clean checkout before deploying."
+    SOURCE_DIR="$(mktemp -d)"
+    trap 'rm -rf -- "$SOURCE_DIR"' EXIT
+    git -C "$REPO_ROOT" archive "$revision" | tar -xf - -C "$SOURCE_DIR"
+    log "Deploying $source_description."
+fi
 
 ssh -o ConnectTimeout=10 "$DEPLOY_SSH_HOST" true \
     || die "Cannot SSH to '$DEPLOY_SSH_HOST'."
@@ -99,14 +133,6 @@ ssh -o ConnectTimeout=10 "$DEPLOY_SSH_HOST" true \
 state="$(on_host "sudo lxc list '$DEPLOY_LXD_CONTAINER' -c s -f csv" | head -n1)"
 [[ "$state" == "RUNNING" ]] \
     || die "Container '$DEPLOY_LXD_CONTAINER' is not RUNNING (state: ${state:-unknown})."
-
-if [[ "$DEPLOY_ALLOW_DIRTY" != "1" ]]; then
-    if ! git -C "$REPO_ROOT" diff --quiet HEAD 2>/dev/null \
-        || [[ -n "$(git -C "$REPO_ROOT" status --porcelain 2>/dev/null)" ]]; then
-        warn "Local git tree is dirty (uncommitted changes will be deployed)."
-        warn "Set DEPLOY_ALLOW_DIRTY=1 in deploy.env to silence this, or commit first."
-    fi
-fi
 
 # ── Pre-deploy backup ───────────────────────────────────────────────────────
 # The LXD snapshot is taken FIRST, while the stack is still running. It is a
@@ -140,12 +166,18 @@ else
     warn "Continuing WITHOUT an LXD snapshot. The portable data/ tarball below is the rollback artifact for the chat history."
 fi
 
+trap 'deploy_failed "$?"' ERR
+
 # For the portable HDD tarball we want a clean, quiescent copy. sqlite3 is not
 # installed in the container, so instead of an online .backup we briefly stop
 # the bots, tar data/ while nothing is writing, and leave the stack stopped —
 # the later `docker compose up -d` brings it back. This keeps the chat DB
 # (mai_gram.db), Chroma vectors and per-chat dirs internally consistent.
 log "Stopping '$COMPOSE_SERVICE' for a consistent data backup ..."
+running="$(in_app "docker compose ps -q --status running $COMPOSE_SERVICE")"
+if [[ -n "$running" ]]; then
+    RESTART_ON_FAILURE=1
+fi
 in_app "docker compose stop $COMPOSE_SERVICE"
 
 log "Backing up data/ to $DEPLOY_HDD_BACKUP_DIR ..."
@@ -158,8 +190,10 @@ on_host "
     sudo lxc exec '$DEPLOY_LXD_CONTAINER' -- rm -f '/tmp/data-$TS.tar.gz'
     cd '$DEPLOY_HDD_BACKUP_DIR'
     sudo sha256sum 'data-$TS.tar.gz' | sudo tee 'data-$TS.tar.gz.sha256' >/dev/null
+    sudo sha256sum -c 'data-$TS.tar.gz.sha256'
     ls -lh 'data-$TS.tar.gz'
 "
+DATA_OK=1
 
 # Prune old pre-deploy snapshots and HDD tarballs (keep newest N).
 log "Pruning old backups (keeping newest $DEPLOY_KEEP_BACKUPS) ..."
@@ -208,16 +242,15 @@ RSYNC_EXCLUDES=(
     --exclude='tmp/'
 )
 
-log "Syncing working tree to $DEPLOY_SSH_HOST:$DEPLOY_STAGING_DIR ..."
+log "Syncing deploy files to $DEPLOY_SSH_HOST:$DEPLOY_STAGING_DIR ..."
 on_host "mkdir -p '$DEPLOY_STAGING_DIR'"
-rsync -az --delete "${RSYNC_EXCLUDES[@]}" "$REPO_ROOT/" "$DEPLOY_SSH_HOST:$DEPLOY_STAGING_DIR/"
+rsync -az --delete "${RSYNC_EXCLUDES[@]}" "$SOURCE_DIR/" "$DEPLOY_SSH_HOST:$DEPLOY_STAGING_DIR/"
 
 log "Copying code into '$DEPLOY_LXD_CONTAINER' at $DEPLOY_APP_DIR (server-only files preserved) ..."
+RESTART_ON_FAILURE=0
 on_host "tar -C '$DEPLOY_STAGING_DIR' -cf - . | sudo lxc exec '$DEPLOY_LXD_CONTAINER' -- tar -C '$DEPLOY_APP_DIR' -xof -"
 
 # ── Rebuild + restart ───────────────────────────────────────────────────────
-trap 'die "Deploy failed. See errors above."; print_rollback_hint' ERR
-
 log "Building image ..."
 in_app "docker compose build"
 
@@ -228,7 +261,6 @@ log "Stack status:"
 in_app "docker compose ps"
 
 # ── Verify ──────────────────────────────────────────────────────────────────
-trap - ERR
 # Poll for the service to reach 'running'. Right after a recreate the State field
 # is briefly empty, so a single short sleep races; retry for ~30s instead.
 log "Waiting for '$COMPOSE_SERVICE' to come up ..."
@@ -246,7 +278,7 @@ if [ "$state" != "running" ]; then
 fi
 
 log "Service is running. Recent logs:"
-logs="$(in_app "docker compose logs --tail 40 $COMPOSE_SERVICE" 2>&1 || true)"
+logs="$(in_app "docker compose logs --tail 40 $COMPOSE_SERVICE")"
 echo "$logs"
 if grep -qiE 'terminated by other getUpdates|Unauthorized|invalid token|OPENROUTER_API_KEY|Traceback' <<<"$logs"; then
     warn "Found suspicious lines in the logs above."
@@ -254,9 +286,15 @@ if grep -qiE 'terminated by other getUpdates|Unauthorized|invalid token|OPENROUT
     die "Post-deploy log check failed."
 fi
 
+container_id="$(in_app "docker compose ps -q $COMPOSE_SERVICE")"
+[[ -n "$container_id" ]] || deploy_failed 1
+image_id="$(in_app "docker inspect --format \"{{.Image}}\" $container_id")"
+log "Source: $source_description | Running image: $image_id"
+
 if [ "$SNAP_OK" = "1" ]; then
     log "Deploy complete. Snapshot: $SNAPSHOT  |  HDD backup: $DEPLOY_HDD_BACKUP_DIR/data-$TS.tar.gz"
 else
     log "Deploy complete (no LXD snapshot).  HDD backup: $DEPLOY_HDD_BACKUP_DIR/data-$TS.tar.gz"
 fi
+log "Container and log checks passed. Send a Telegram message to verify the bot replies."
 print_rollback_hint

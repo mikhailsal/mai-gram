@@ -290,12 +290,32 @@ make install-hooks
 
 The [CI workflow](../.github/workflows/ci.yml) runs on pull requests targeting `main`, pushes to `main`, and manual dispatches.
 
-- **Checks** runs `make check` (including strict mypy) and `make test-cov`. Coverage includes unit tests, CLI tests with stub providers, and serial in-process integration tests. `pyproject.toml` sets the minimum to 92%.
+- **Checks** runs `make release-check`, `make check` (including strict mypy), and `make test-cov`. Coverage includes unit tests, CLI tests with stub providers, and serial in-process integration tests. `pyproject.toml` sets the minimum to 92%.
 - **Live provider** runs `make test-functional-live-serial` after **Checks** passes. It runs for branches in this repository. Fork pull requests receive the offline checks. The live job fails on a missing `OPENROUTER_API_KEY` Actions secret.
 
 Add a dedicated `OPENROUTER_API_KEY` under the repository's **Settings → Secrets and variables → Actions** before running live jobs. Set the `OPENROUTER_BASE_URL` Actions variable if CI should use a different endpoint. A developer's `.env` stays local.
 
 Check the introducing pull request's jobs in Actions. After the gstack policy reaches `main`, `/gstack-ship` reuses successful CI for the candidate tree. If CI is pending or its evidence is stale, wait for the current run or rerun it in Actions. For a fork contribution, run the live checks on a maintainer-controlled branch before landing.
+
+## Cutting a release
+
+`[project].version` in `pyproject.toml` defines the Python package version.
+`mai_gram.__version__` reads the installed metadata. Add notable changes to
+`## Unreleased` in [CHANGELOG.md](../CHANGELOG.md) as they land on `main`.
+
+1. In a release PR, update `[project].version` and move the accumulated notes
+   into a new dated heading (`## [X.Y.Z] - YYYY-MM-DD`). Leave an empty
+   `## Unreleased` section above it.
+2. Wait for **Checks** and **Live provider** on the release PR. **Checks** verifies
+   that the installed version and latest dated changelog heading match the manifest.
+   After merge, wait for the same jobs on the release commit on `main`.
+3. Create the Git tag `vX.Y.Z` and the GitHub Release from that exact commit.
+   Use the matching changelog section for the release notes.
+
+`/gstack-ship` currently detects no supported version file in this repository.
+The release PR carries the Python version bump and changelog entry. Production
+[deployment](deploy.md) uses a verified Git commit and can happen between
+published package releases.
 
 ## Auto-Reload
 
