@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from mai_gram.bot import custom_model
 from mai_gram.bot.conversation_executor import AssistantTurnRequest
+from mai_gram.context.assembly import open_context_session
 from mai_gram.core.prompt_builder import PromptBuilder
 from mai_gram.memory.knowledge_base import WikiStore
 from mai_gram.memory.messages import MessageStore
@@ -108,6 +109,29 @@ class AssistantTurnBuilder:
     def _make_stores(self, session: AsyncSession) -> tuple[MessageStore, WikiStore]:
         return MessageStore(session), WikiStore(session, data_dir=self._memory_data_dir)
 
+    def _prompt_builder(
+        self, message_store: MessageStore, wiki_store: WikiStore, window: int
+    ) -> PromptBuilder:
+        return PromptBuilder(
+            self._llm,
+            message_store,
+            wiki_store,
+            wiki_context_limit=self._wiki_context_limit,
+            short_term_limit=self._short_term_limit,
+            max_context_tokens=window,
+            test_mode=self._test_mode,
+        )
+
+    def _extra_params(self, chat: Chat) -> dict[str, Any]:
+        extra_params = custom_model.merge_extra_params(
+            self._settings.get_model_params(chat.llm_model),
+            custom_model.load_custom_params(chat.custom_model_params),
+        )
+        max_output = self._settings.get_max_output_tokens(chat.llm_model)
+        if max_output and "max_tokens" not in extra_params:
+            extra_params["max_tokens"] = max_output
+        return extra_params
+
     async def _build_request(
         self,
         *,
@@ -121,32 +145,30 @@ class AssistantTurnBuilder:
         image_urls: list[str] | None = None,
     ) -> AssistantTurnRequest:
         model_key = chat.llm_model
-        prompt_builder = PromptBuilder(
-            self._llm,
-            message_store,
-            wiki_store,
-            wiki_context_limit=self._wiki_context_limit,
-            short_term_limit=self._short_term_limit,
-            max_context_tokens=self._settings.get_max_context_tokens(model_key),
-            test_mode=self._test_mode,
-        )
+        window = self._settings.get_max_context_tokens(model_key)
+        prompt_builder = self._prompt_builder(message_store, wiki_store, window)
         await wiki_store.sync_from_disk(chat.id)
         mcp_manager = self._build_mcp_manager(chat, message_store, wiki_store)
-        llm_messages = await prompt_builder.build_context(
-            chat,
-            current_time=current_time,
-            send_datetime=chat.send_datetime,
-            chat_timezone=chat.timezone,
-            cut_above_message_id=chat.cut_above_message_id,
-            image_urls=image_urls,
-        )
-        extra_params = self._settings.get_model_params(model_key)
-        custom_params = custom_model.load_custom_params(chat.custom_model_params)
-        extra_params = custom_model.merge_extra_params(extra_params, custom_params)
-        max_output = self._settings.get_max_output_tokens(model_key)
-        if max_output and "max_tokens" not in extra_params:
-            extra_params["max_tokens"] = max_output
-
+        managed_context = None
+        if chat.self_managed_context:
+            managed_context = await open_context_session(
+                prompt_builder,
+                mcp_manager,
+                chat,
+                data_dir=self._memory_data_dir,
+                window=window,
+                image_urls=image_urls,
+            )
+            llm_messages = managed_context.request_messages()
+        else:
+            llm_messages = await prompt_builder.build_context(
+                chat,
+                current_time=current_time,
+                send_datetime=chat.send_datetime,
+                chat_timezone=chat.timezone,
+                cut_above_message_id=chat.cut_above_message_id,
+                image_urls=image_urls,
+            )
         show_tool_calls = (
             self._tool_calls_override
             if self._tool_calls_override is not None
@@ -162,8 +184,9 @@ class AssistantTurnBuilder:
             show_datetime=chat.send_datetime,
             show_reasoning=chat.show_reasoning,
             show_tool_calls=show_tool_calls,
-            extra_params=extra_params,
+            extra_params=self._extra_params(chat),
             failure_log_message=failure_log_message,
             resolved_model=self._settings.get_model_id(model_key),
             retry_ref=retry_ref,
+            managed_context=managed_context,
         )

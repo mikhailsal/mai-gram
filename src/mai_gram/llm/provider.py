@@ -56,6 +56,9 @@ class ChatMessage:
     is serialized as a multimodal content array for vision-capable models.
     Each URL may be an ``https://`` link or a ``data:image/...;base64,...``
     data-URI.
+
+    ``raw`` holds the message in the provider's own format. When it is set, it is
+    sent as it is, and the other fields only describe it.
     """
 
     role: MessageRole
@@ -64,6 +67,7 @@ class ChatMessage:
     tool_call_id: str | None = None
     reasoning: str | None = None
     image_urls: list[str] | None = None
+    raw: dict[str, Any] | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -78,6 +82,7 @@ class TokenUsage:
     prompt_tokens: int = 0
     completion_tokens: int = 0
     total_tokens: int = 0
+    cached_tokens: int = 0
 
 
 @dataclass(slots=True)

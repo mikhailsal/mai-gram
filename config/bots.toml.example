@@ -31,6 +31,10 @@
 #                               and nobody on this bot can use arbitrary models.
 #   rich_drafts     (optional)  Preview and publish formatted answers in private chats.
 #                               Defaults to false.
+#   self_managed_context (optional)  Let the model edit its own context in new chats:
+#                               "off" (default), "ask" (a question during /start) or
+#                               "on" (every new chat). Needs bubblewrap; see
+#                               docs/CONFIGURATION.md.
 #
 # ─────────────────────────────────────────────────────────────────────
 

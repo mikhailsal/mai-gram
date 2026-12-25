@@ -65,6 +65,7 @@ def _make_router() -> tuple[
         )
     )
     history_actions.handle_cut_above = AsyncMock()
+    history_actions.refuse_cut = AsyncMock(return_value=False)
 
     regenerate_service = MagicMock()
     regenerate_service.handle_regenerate = AsyncMock(return_value=["new-msg"])

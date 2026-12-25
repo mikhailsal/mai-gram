@@ -97,9 +97,8 @@ async def publish_stopped_draft(
         return AssistantTurnResult(sent_message_ids=sent_ids)
 
     history_ref = uuid4().hex
-    keyboard = (
-        messenger.build_inline_keyboard(history_buttons(history_ref)) if show_buttons else None
-    )
+    buttons = history_buttons(history_ref, can_cut=not request.chat.self_managed_context)
+    keyboard = messenger.build_inline_keyboard(buttons) if show_buttons else None
     result = await messenger.send_rich_message(
         OutgoingMessage(text=markdown, chat_id=chat_id, keyboard=keyboard)
     )

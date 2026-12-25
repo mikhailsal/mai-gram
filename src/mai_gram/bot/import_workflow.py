@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy import select
 
+from mai_gram.bot.context_setup import enabled_by_default
 from mai_gram.bot.import_document import (
     download_and_parse,
     save_imported_chat,
@@ -25,7 +26,7 @@ if TYPE_CHECKING:
 
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from mai_gram.config import Settings
+    from mai_gram.config import BotConfig, Settings
     from mai_gram.core.import_chat_service import ImportedChatResult
     from mai_gram.messenger.base import Messenger
     from mai_gram.response_templates.base import ResponseTemplate
@@ -67,8 +68,10 @@ class ImportWorkflow:
         *,
         get_allowed_models: Callable[[], list[str]],
         resolve_chat_id: Callable[[IncomingMessage], str],
+        bot_config: BotConfig | None = None,
     ) -> None:
         self._messenger = messenger
+        self._bot_config = bot_config
         self._settings = settings
         self._get_allowed_models = get_allowed_models
         self._resolve_chat_id = resolve_chat_id
@@ -356,6 +359,7 @@ class ImportWorkflow:
             ),
             messenger=self._messenger,
             clear_session=self.clear_import_session,
+            self_managed_context=await enabled_by_default(self._bot_config),
         )
         if saved_chat is None:
             return
@@ -415,12 +419,16 @@ class ImportWorkflow:
                 select(Message).where(Message.chat_id == chat_id).order_by(asc(Message.id))
             )
             all_messages = list(result.scalars().all())
+            chat = await self._get_chat(db, chat_id)
+        can_cut = chat is None or not chat.self_managed_context
 
         from mai_gram.core.replay import replay_imported_messages
 
         async def _replay_task() -> None:
             try:
-                await replay_imported_messages(self._messenger, tg_chat_id, all_messages)
+                await replay_imported_messages(
+                    self._messenger, tg_chat_id, all_messages, can_cut=can_cut
+                )
             except (RuntimeError, OSError, asyncio.TimeoutError):
                 logger.exception("Replay task failed for chat %s", chat_id)
                 await self._send(

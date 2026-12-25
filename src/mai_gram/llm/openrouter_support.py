@@ -33,6 +33,8 @@ def serialize_tool_definition(tool: ToolDefinition) -> dict[str, Any]:
 
 
 def serialize_message(message: ChatMessage) -> dict[str, Any]:
+    if message.raw is not None:
+        return message.raw
     if message.image_urls:
         content: list[dict[str, Any]] = [{"type": "text", "text": message.content}]
         for url in message.image_urls:
@@ -173,10 +175,12 @@ def _parse_stream_usage(usage_data: Any) -> tuple[TokenUsage | None, float | Non
     if not isinstance(usage_data, dict):
         return None, None, False
 
+    prompt_details = usage_data.get("prompt_tokens_details") or {}
     usage = TokenUsage(
         prompt_tokens=usage_data.get("prompt_tokens", 0),
         completion_tokens=usage_data.get("completion_tokens", 0),
         total_tokens=usage_data.get("total_tokens", 0),
+        cached_tokens=prompt_details.get("cached_tokens") or 0,
     )
     is_byok = bool(usage_data.get("is_byok", False))
     raw_cost = usage_data.get("cost") or 0.0

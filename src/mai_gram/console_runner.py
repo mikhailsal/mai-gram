@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from mai_gram.config import Settings, get_settings
+from mai_gram.console_bot_config import resolve_cli_bot_config
 from mai_gram.console_cli import (
     ConsoleStateStore,
     build_parser,
@@ -270,7 +271,9 @@ async def _run(args: Any) -> None:
             llm=llm,
             settings=settings,
             external_mcp_pool=external_mcp_pool,
-            bot_config=_resolve_cli_bot_config(settings, user_id),
+            bot_config=resolve_cli_bot_config(
+                settings, user_id, self_managed_context=args.self_managed_context
+            ),
         )
 
         if logger_provider is not None:
@@ -337,27 +340,6 @@ def _build_cli_llm(
         base_dir=Path(settings.memory_data_dir) / "debug_logs",
     )
     return logger_provider, logger_provider
-
-
-def _resolve_cli_bot_config(settings: Settings, user_id: str) -> Any:
-    """Find the bots.toml config whose allowed_users contains *user_id*.
-
-    Returns ``None`` when no per-bot config matches, preserving the historical
-    "no restrictions" CLI behavior. When matched, the config is what enables the
-    custom-model capability (via ``custom_model_allowed_users``) for the session.
-    """
-    get_fn = getattr(settings, "get_bot_configs", None)
-    if get_fn is None:
-        return None
-    try:
-        configs = list(get_fn())
-    except TypeError:
-        return None
-    for bot_config in configs:
-        users = getattr(bot_config, "allowed_users", None) or []
-        if str(user_id) in {str(uid) for uid in users}:
-            return bot_config
-    return None
 
 
 async def _dispatch_console_runtime(

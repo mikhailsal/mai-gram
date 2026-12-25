@@ -107,6 +107,11 @@ class CallbackRouter:
                 await self._history_action_unavailable(message)
             return
 
+        if data.startswith(("cut:", "confirm_cut:")) and await self._history_actions.refuse_cut(
+            message
+        ):
+            return
+
         if data.startswith("cut:"):
             await self._handle_cut_confirmation(message, data)
             return
@@ -117,7 +122,7 @@ class CallbackRouter:
         logger.debug("Unhandled callback: %s", data)
 
     async def _handle_stale_setup_callback(self, message: IncomingMessage, data: str) -> bool:
-        setup_prefixes = ("model:", "prompt:", "template:")
+        setup_prefixes = ("model:", "prompt:", "template:", "context:")
         if not any(data.startswith(p) for p in setup_prefixes):
             return False
         await self._messenger.send_message(

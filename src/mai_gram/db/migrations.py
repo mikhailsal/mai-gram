@@ -33,7 +33,7 @@ class Migration:
 
 _MIGRATIONS: list[Migration] = []
 
-CURRENT_SCHEMA_VERSION = 11
+CURRENT_SCHEMA_VERSION = 12
 
 
 def register_migration(version: int, description: str) -> Callable[[MigrationFunc], MigrationFunc]:
@@ -272,6 +272,17 @@ async def _rebuild_messages(conn: AsyncConnection, *, include_history_ref: bool)
     )
     await conn.execute(text("DROP TABLE messages"))
     await conn.execute(text("ALTER TABLE messages_next RENAME TO messages"))
+
+
+@register_migration(12, "Add self_managed_context to chats")
+async def _migrate_v12(conn: AsyncConnection) -> None:
+    """Version 12: add Chat.self_managed_context; existing chats keep the ordinary context."""
+    result = await conn.execute(text("PRAGMA table_info(chats)"))
+    if "self_managed_context" not in [row[1] for row in result.fetchall()]:
+        await conn.execute(
+            text("ALTER TABLE chats ADD COLUMN self_managed_context BOOLEAN NOT NULL DEFAULT 0")
+        )
+        logger.info("Added chats.self_managed_context column")
 
 
 async def get_current_version(engine: AsyncEngine) -> int:

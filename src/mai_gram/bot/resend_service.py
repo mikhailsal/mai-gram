@@ -75,7 +75,9 @@ class ResendService:
         for old_id in previous_response_ids:
             await self._messenger.delete_message(tg_chat_id, old_id)
 
-        action_kb = self._messenger.build_inline_keyboard(history_buttons(last_msg.history_ref))
+        action_kb = self._messenger.build_inline_keyboard(
+            history_buttons(last_msg.history_ref, can_cut=not chat.self_managed_context)
+        )
 
         reasoning = last_msg.reasoning if last_msg.reasoning else None
         sent_ids = await self._renderer._send_response(

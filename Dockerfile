@@ -2,8 +2,9 @@ FROM python:3.12-slim AS base
 
 WORKDIR /app
 
-# Install system dependencies
+# Install system dependencies (bubblewrap: the shell sandbox of a self-managed context)
 RUN apt-get update && apt-get install -y --no-install-recommends \
+    bubblewrap \
     build-essential \
     && rm -rf /var/lib/apt/lists/*
 

@@ -38,6 +38,8 @@ def _serialize_tool_call(tool_call: ToolCall) -> dict[str, str]:
 
 
 def _serialize_message(message: ChatMessage) -> dict[str, Any]:
+    if message.raw is not None:
+        return message.raw
     payload: dict[str, Any] = {
         "role": message.role.value,
         "content": message.content,

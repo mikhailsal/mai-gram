@@ -65,6 +65,7 @@ async def cut_history(
         .where(
             Chat.id == chat_id,
             target_id.is_not(None),
+            Chat.self_managed_context.is_(False),
             Chat.cut_above_message_id.is_distinct_from(target_id),
         )
         .values(cut_above_message_id=target_id)

@@ -102,6 +102,12 @@ class Chat(Base):
         default="UTC",
         doc="IANA timezone for this chat (e.g. Europe/Moscow). Affects timestamps shown to LLM.",
     )
+    self_managed_context: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        doc="Whether the model edits its own context file. Chosen when the chat is created.",
+    )
     cut_above_message_id: Mapped[int | None] = mapped_column(
         Integer,
         nullable=True,

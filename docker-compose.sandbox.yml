@@ -1,0 +1,13 @@
+# Lets bubblewrap create its sandbox inside the container. Needed only for bots with
+# `self_managed_context` in config/bots.toml. Enable it in .env:
+#
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.sandbox.yml
+#
+# This turns off Docker's own seccomp and AppArmor filters for the bot's container, so
+# the container protects the host less. See docs/deploy.md.
+services:
+  mai-gram:
+    security_opt:
+      - seccomp=unconfined
+      - apparmor=unconfined
+      - systempaths=unconfined

@@ -1,0 +1,261 @@
+"""How a transcript changes between requests and between turns."""
+
+from __future__ import annotations
+
+import json
+from typing import TYPE_CHECKING, Any
+
+import pytest
+
+from mai_gram.context.files import ContextPaths, dump_items, parse_items
+from mai_gram.context.session import ContextSession, HistoryRow
+from mai_gram.llm.provider import (
+    ChatMessage,
+    LLMContextLengthError,
+    LLMError,
+    LLMProviderError,
+    MessageRole,
+    TokenUsage,
+    ToolCall,
+)
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+
+@pytest.fixture
+def paths(tmp_path: Path) -> ContextPaths:
+    return ContextPaths.for_chat(tmp_path, "test-user@test-bot")
+
+
+def _user(text: str) -> dict[str, Any]:
+    return {"role": "user", "content": text}
+
+
+def _row(ref: str, text: str, role: str = "user") -> HistoryRow:
+    return HistoryRow(ref, {"role": role, "content": text})
+
+
+def _open(paths: ContextPaths, *rows: HistoryRow, window: int = 0) -> ContextSession:
+    session = ContextSession(paths, system_prompt="system", window=window)
+    session.begin(list(rows))
+    return session
+
+
+def _texts(items: list[dict[str, Any]]) -> list[str]:
+    """Contents without the counters of the status line."""
+    return [str(item["content"]).split(" | ")[0] for item in items]
+
+
+def _file(paths: ContextPaths) -> list[dict[str, Any]]:
+    return parse_items(paths.read_transcript())
+
+
+def _edit(paths: ContextPaths, items: list[dict[str, Any]]) -> None:
+    paths.transcript.write_bytes(dump_items(items))
+
+
+def _tool_turn(call_id: str = "a", result: str = "done") -> list[ChatMessage]:
+    call = ToolCall(id=call_id, name="bash", arguments="{}")
+    return [
+        ChatMessage(role=MessageRole.ASSISTANT, content="", tool_calls=[call]),
+        ChatMessage(role=MessageRole.TOOL, content=result, tool_call_id=call_id),
+    ]
+
+
+def _answer(session: ContextSession, text: str, ref: str) -> None:
+    session.accept(TokenUsage(100, 10, 110, cached_tokens=40), 0.25)
+    session.finish(text, None, ref)
+
+
+def test_every_turn_ends_with_a_status_line(paths: ContextPaths) -> None:
+    session = _open(paths, _row("u1", "hi"), window=1000)
+    _answer(session, "hello", "a1")
+
+    assert _file(paths) == session.items
+    assert session.items[:2] == [_user("hi"), {"role": "assistant", "content": "hello"}]
+    status = session.items[2]["content"]
+    assert status.startswith(
+        "[harness] turn 1 | context 100 / 1,000 tokens | total in 100 (cached 40) out 10 | $0.25 | "
+    )
+
+
+def test_edit_replaces_what_the_model_saw_and_keeps_the_current_turn(paths: ContextPaths) -> None:
+    session = _open(paths, _row("u1", "long"), _row("a1", "answer", "assistant"), _row("u2", "go"))
+    session.accept(None, None)
+    _edit(paths, [_user("summary"), _user("go")])
+    session.complete_tool_turn(_tool_turn())
+
+    assert _texts(session.items) == [
+        "summary",
+        "go",
+        "",
+        "done",
+        "[harness] loaded your edited transcript.json (3 -> 2 items; the 2 items of the current "
+        "turn were appended after them).",
+        "[harness] turn 1",
+    ]
+    assert _file(paths) == session.items
+    sent = [message.content for message in session.request_messages()]
+    assert sent[:3] == ["system", "summary", "go"]
+
+
+def test_edit_survives_into_the_next_message(paths: ContextPaths) -> None:
+    session = _open(paths, _row("u1", "one"))
+    session.accept(None, None)
+    _edit(paths, [_user("short")])
+    session.note_persisted("t1")
+    session.complete_tool_turn(_tool_turn())
+    _answer(session, "ok", "a1")
+
+    rows = [_row("u1", "one"), _row("t1", "done", "tool"), _row("a1", "ok", "assistant")]
+    following = _open(paths, *rows, _row("u2", "two"))
+
+    assert "one" not in _texts(following.items)
+    assert _texts(following.items)[0] == "short"
+    assert following.items[-1] == _user("two")
+
+
+def test_added_image_goes_after_the_turn_that_added_it(paths: ContextPaths) -> None:
+    session = _open(paths, _row("u1", "show"))
+    session.accept(None, None)
+    image = {"role": "user", "content": [{"type": "image_url", "image_url": {"url": "/images/a"}}]}
+    _edit(paths, [_user("show"), image])
+    session.complete_tool_turn(_tool_turn())
+
+    assert [item["role"] for item in session.items[:4]] == ["user", "assistant", "tool", "user"]
+    assert session.items[3] == image
+
+
+@pytest.mark.parametrize("broken", [b"{", b"[1]"])
+def test_unreadable_edit_is_reported_and_ignored(paths: ContextPaths, broken: bytes) -> None:
+    session = _open(paths, _row("u1", "hi"))
+    session.accept(None, None)
+    paths.transcript.write_bytes(broken)
+    session.complete_tool_turn(_tool_turn())
+
+    assert session.items[0] == _user("hi")
+    assert "could not be loaded" in _texts(session.items)[3]
+    assert _file(paths) == session.items
+
+
+def test_deleted_transcript_is_written_again(paths: ContextPaths) -> None:
+    session = _open(paths, _row("u1", "hi"))
+    paths.transcript.unlink()
+    session.complete_tool_turn(_tool_turn())
+    assert _file(paths)[0] == _user("hi")
+
+
+def test_rejected_edit_is_rolled_back_with_the_error(paths: ContextPaths) -> None:
+    session = _open(paths, _row("u1", "hi"))
+    session.accept(None, None)
+    session.complete_tool_turn(_tool_turn("a"))
+    accepted = list(session.items)
+    session.accept(None, None)
+    _edit(paths, [item for item in accepted if item["role"] != "assistant"])
+    session.complete_tool_turn(_tool_turn("b"))
+
+    error = LLMProviderError("tool result without a call", status_code=400)
+    assert session.recover(error) is True
+    assert session.items[: len(accepted)] == accepted
+    assert "Error: tool result without a call" in session.items[-1]["content"]
+    assert session.recover(error) is False
+
+
+@pytest.mark.parametrize(
+    "error",
+    [LLMProviderError("down", status_code=503), LLMProviderError("reset"), LLMError("other")],
+)
+def test_outage_does_not_undo_an_edit(paths: ContextPaths, error: LLMError) -> None:
+    session = _open(paths, _row("u1", "hi"))
+    _edit(paths, [_user("edited")])
+    session.complete_tool_turn(_tool_turn())
+    assert session.recover(error) is False
+    assert session.items[0] == _user("edited")
+
+
+def test_rejection_inside_the_stream_undoes_an_edit(paths: ContextPaths) -> None:
+    session = _open(paths, _row("u1", "hi"))
+    _edit(paths, [_user("edited")])
+    session.complete_tool_turn(_tool_turn())
+    assert session.recover(LLMProviderError("unexpected tool_use_id")) is True
+    assert session.items[0] == _user("hi")
+
+
+def test_overflow_drops_the_oldest_items_but_never_the_question(paths: ContextPaths) -> None:
+    rows = [_row(f"r{index}", f"{index} " + "x" * 400) for index in range(8)]
+    session = _open(paths, *rows)
+
+    assert session.recover(LLMContextLengthError("too long")) is True
+    assert "oldest items were removed" in session.items[0]["content"]
+    assert session.items[-1] == rows[-1].item
+    while session.recover(LLMContextLengthError("too long")):
+        assert session.items[-1] == rows[-1].item
+    assert len(session.items) == 2
+
+
+def test_known_window_is_kept_before_the_request(paths: ContextPaths) -> None:
+    rows = [_row(f"r{index}", "x" * 400) for index in range(10)]
+    session = _open(paths, *rows, window=500)
+    assert "were removed" in session.items[0]["content"]
+    assert 2 <= len(session.items) < 6
+
+
+def test_regenerated_answer_starts_from_the_context_of_its_question(paths: ContextPaths) -> None:
+    question = [_row("u1", "one"), _row("a1", "first", "assistant"), _row("u2", "two")]
+    _answer(_open(paths, question[0]), "first", "a1")
+    session = _open(paths, *question)
+    before = list(session.items)
+    _answer(session, "second", "a2")
+
+    again = _open(paths, *question)
+    assert again.items == before
+    _answer(again, "better", "a3")
+    following = _open(paths, *question, _row("a3", "better", "assistant"), _row("u3", "three"))
+    assert "second" not in _texts(following.items)
+    assert "better" in _texts(following.items)
+
+
+def test_interruption_is_reported_before_the_next_message(paths: ContextPaths) -> None:
+    session = _open(paths, _row("u1", "one"))
+    session.interrupted()
+    following = _open(paths, _row("u1", "one"), _row("u2", "two"))
+    assert _texts(following.items) == [
+        "one",
+        "[harness] the user interrupted your previous turn.",
+        "two",
+    ]
+
+
+def test_edit_left_by_an_unfinished_turn_is_taken_up(paths: ContextPaths) -> None:
+    _open(paths, _row("u1", "one"))
+    _edit(paths, [_user("edited")])
+    following = _open(paths, _row("u1", "one"), _row("u2", "two"))
+    assert _texts(following.items) == [
+        "edited",
+        "[harness] loaded your edited transcript.json (1 -> 1 items).",
+        "two",
+    ]
+
+
+def test_preview_writes_nothing(paths: ContextPaths) -> None:
+    session = ContextSession(paths, system_prompt="system", prefill="<")
+    session.preview([_row("u1", "one")])
+    assert [message.content for message in session.request_messages()] == ["system", "one", "<"]
+    assert not paths.root.exists()
+
+
+@pytest.mark.parametrize("state", ["{", "[]", '{"unknown": 1}'])
+def test_damaged_records_fall_back_to_the_history(paths: ContextPaths, state: str) -> None:
+    _open(paths, _row("u1", "one"))
+    (paths.state / "state.json").write_text(state)
+    for checkpoint in paths.checkpoints.iterdir():
+        checkpoint.write_text("broken")
+    assert _texts(_open(paths, _row("u1", "one")).items) == ["one"]
+
+
+def test_only_recent_checkpoints_are_kept(paths: ContextPaths) -> None:
+    for index in range(25):
+        _open(paths, _row(f"u{index}", "x"))
+    assert len(list(paths.checkpoints.iterdir())) == 20
+    assert json.loads((paths.state / "state.json").read_text())["tail_ref"] == "u24"

@@ -26,8 +26,11 @@ def parse_history_target(value: str) -> int | str | None:
     return parse_message_id(value)
 
 
-def history_buttons(token: str) -> InlineKeyboardSpec:
-    return [[("🔄 Regenerate", f"regen:{token}"), ("✂ Cut this & above", f"cut:{token}")]]
+def history_buttons(token: str, *, can_cut: bool) -> InlineKeyboardSpec:
+    row = [("🔄 Regenerate", f"regen:{token}")]
+    if can_cut:
+        row.append(("✂ Cut this & above", f"cut:{token}"))
+    return [row]
 
 
 def retry_buttons(target: int | str | None, pending_token: str | None) -> InlineKeyboardSpec:

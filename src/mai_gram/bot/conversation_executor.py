@@ -29,6 +29,7 @@ from mai_gram.bot.rich_draft import (
     run_rich_generation,
 )
 from mai_gram.bot.tool_activity_notifier import ToolActivityHistory, ToolActivityNotifier
+from mai_gram.context.loop import run_with_context_session
 from mai_gram.llm.provider import LLMError, LLMProviderError, closing_stream
 from mai_gram.mcp_servers.bridge import run_with_tools_stream
 from mai_gram.messenger.base import OutgoingMessage
@@ -36,10 +37,10 @@ from mai_gram.response_templates._sanitize import llm_repair
 from mai_gram.response_templates.registry import get_template
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import AsyncIterator, Awaitable, Callable
 
     from mai_gram.db.models import Message
-    from mai_gram.llm.provider import LLMProvider
+    from mai_gram.llm.provider import LLMProvider, StreamChunk
     from mai_gram.messenger.base import Messenger
     from mai_gram.response_templates.base import ParsedResponse, ResponseTemplate
 
@@ -92,7 +93,7 @@ class ConversationExecutor:
         self, request: AssistantTurnRequest, *, max_format_retries: int = 2
     ) -> AssistantTurnResult:
         sent_msg_ids: list[str] = []
-        tool_history = ToolActivityHistory(request.retry_ref)
+        tool_history = ToolActivityHistory(request.retry_ref, request.managed_context)
         draft = self._stream_display.start_rich_draft(request.telegram_chat_id)
         tool_call_cb, tool_result_cb = self._tool_activity.build_callbacks(
             request, sent_msg_ids, on_persisted=tool_history.record, cancellable=draft is not None
@@ -111,18 +112,12 @@ class ConversationExecutor:
             outcome, parsed = await run_rich_generation(
                 self._messenger, request.telegram_chat_id, draft, generation
             )
-            saved_msg = await request.message_store.save_message(
-                request.chat.id,
-                "assistant",
-                outcome.response_text,
-                reasoning=outcome.response_reasoning,
-                timezone_name=request.timezone_name,
-                show_datetime=request.show_datetime,
-                commit=self._show_buttons and request.regenerate_target_id is None,
-            )
+            saved_msg = await self._save_answer(request, outcome)
         except RichDraftStoppedError as exc:
             if tool_history.incomplete:
                 await request.message_store.discard_messages(tool_history.incomplete)
+            if request.managed_context is not None:
+                request.managed_context.interrupted()
             return await publish_stopped_draft(
                 self._messenger,
                 request,
@@ -145,6 +140,20 @@ class ConversationExecutor:
         if request.regenerate_target_id is not None or persist is None or await persist():
             await self._deliver_error(request, sent_msg_ids, error_text, tool_history.retry_ref)
         return AssistantTurnResult(sent_message_ids=sent_msg_ids)
+
+    async def _save_answer(self, request: AssistantTurnRequest, outcome: StreamOutcome) -> Message:
+        saved = await request.message_store.save_message(
+            request.chat.id,
+            "assistant",
+            outcome.response_text,
+            reasoning=outcome.response_reasoning,
+            timezone_name=request.timezone_name,
+            show_datetime=request.show_datetime,
+            commit=self._show_buttons and request.regenerate_target_id is None,
+        )
+        if request.managed_context is not None:
+            request.managed_context.finish(saved.content, saved.reasoning, saved.history_ref)
+        return saved
 
     async def _complete_turn(
         self,
@@ -276,6 +285,23 @@ class ConversationExecutor:
                 "\u26a0\ufe0f Format error, retrying...",
             )
 
+    def _open_stream(
+        self, request: AssistantTurnRequest, **callbacks: Callable[..., Awaitable[None]]
+    ) -> AsyncIterator[StreamChunk]:
+        options: dict[str, Any] = {
+            "model": request.model_for_api,
+            "max_iterations": self._tool_max_iterations,
+            "extra_params": request.extra_params or None,
+            **callbacks,
+        }
+        if request.managed_context is not None:
+            return run_with_context_session(
+                self._llm, request.mcp_manager, request.managed_context, **options
+            )
+        return run_with_tools_stream(
+            self._llm, request.mcp_manager, request.llm_messages, **options
+        )
+
     async def _stream_response(
         self,
         request: AssistantTurnRequest,
@@ -293,13 +319,8 @@ class ConversationExecutor:
         stream_finish_reason: str | None = None
 
         async with closing_stream(
-            run_with_tools_stream(
-                self._llm,
-                request.mcp_manager,
-                request.llm_messages,
-                model=request.model_for_api,
-                max_iterations=self._tool_max_iterations,
-                extra_params=request.extra_params or None,
+            self._open_stream(
+                request,
                 on_assistant_tool_call=on_tool_call_display,
                 on_tool_result=on_tool_result_display,
             )
@@ -364,11 +385,12 @@ class ConversationExecutor:
         parsed: ParsedResponse | None = None,
         template: ResponseTemplate | None = None,
     ) -> ResponseDelivery:
-        kb = (
-            self._messenger.build_inline_keyboard(history_buttons(history_ref))
-            if self._show_buttons
-            else None
-        )
+        kb = None
+        if self._show_buttons:
+            can_cut = not request.chat.self_managed_context
+            kb = self._messenger.build_inline_keyboard(
+                history_buttons(history_ref, can_cut=can_cut)
+            )
         footer = (
             self._renderer._format_usage_footer(outcome.usage, outcome.cost, outcome.is_byok)
             if self._show_usage

@@ -91,6 +91,7 @@ async def create_chat_from_import(
     reasoning_template: ResponseTemplate | None = None,
     response_template_name: str | None = None,
     template_params_json: str | None = None,
+    self_managed_context: bool = False,
 ) -> ImportedChatResult:
     """Create a new chat from parsed import data and persist its messages."""
     result = await session.execute(select(Chat).where(Chat.id == chat_id))
@@ -107,6 +108,7 @@ async def create_chat_from_import(
         prompt_name=None,
         response_template=response_template_name,
         template_params=template_params_json,
+        self_managed_context=self_managed_context,
         timezone=timezone,
         show_reasoning=True,
         show_tool_calls=True,

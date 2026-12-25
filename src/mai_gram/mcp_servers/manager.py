@@ -41,14 +41,19 @@ class MCPManager:
         self._servers: dict[str, MCPServer] = {}
         self._enabled_tools = set(enabled_tools) if enabled_tools else None
         self._disabled_tools = set(disabled_tools) if disabled_tools else None
+        self._always_enabled: set[str] = set()
 
-    def register_server(self, server_name: str, server: MCPServer) -> None:
-        """Register a named MCP server."""
+    def register_server(
+        self, server_name: str, server: MCPServer, *, always_enabled: bool = False
+    ) -> None:
+        """Register a named MCP server, optionally exempt from the tool filters."""
         if not server_name.strip():
             raise ValueError("server_name must not be empty")
         if server_name in self._servers:
             raise ValueError(f"Server '{server_name}' is already registered")
         self._servers[server_name] = server
+        if always_enabled:
+            self._always_enabled.add(server_name)
 
     def _is_tool_allowed(self, tool_name: str) -> bool:
         """Check if a tool is allowed by the enable/disable filter."""
@@ -63,7 +68,7 @@ class MCPManager:
         all_tools: list[RegisteredTool] = []
         for server_name, server in self._servers.items():
             for tool in await server.list_tools():
-                if self._is_tool_allowed(tool.name):
+                if server_name in self._always_enabled or self._is_tool_allowed(tool.name):
                     all_tools.append(
                         RegisteredTool(
                             server_name=server_name,

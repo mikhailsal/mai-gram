@@ -56,6 +56,52 @@ delivery if Telegram explicitly rejects the rich send. If Telegram may have
 accepted the final send before the connection failed, the bot does not send it
 again.
 
+## Self-Managed Context
+
+A chat with a self-managed context works like
+[Microsoft FreeHand](https://github.com/microsoft/FreeHand): the model gets its
+context as a file, `/context/transcript.json`, and a `bash` tool. It can delete,
+shorten or reorganize anything in the file, and the next request sends the
+edited version. Strong models benefit most; weaker ones do better with the
+ordinary context.
+
+Set the mode for new chats in the bot's `[[bots]]` entry:
+
+| `self_managed_context` | New chats |
+|------------------------|-----------|
+| `"off"` (default) | Ordinary context |
+| `"ask"` | `/start` asks who manages the context; guest and imported chats stay ordinary |
+| `"on"` | Always self-managed, including guest and imported chats |
+
+The choice is stored with the chat. To change it, `/reset` the chat and create
+it again. In the console, add `--self-managed-context` to `--start`.
+
+How it works:
+
+- After every model turn the bot loads the file if it changed, appends the calls
+  and results of that turn, and adds a `[harness]` line with the context size,
+  tokens, cost and elapsed time.
+- A file that cannot be parsed is ignored, and the model is told why. If the
+  provider rejects an edited transcript, the bot restores the last accepted one,
+  adds the error text and repeats the request.
+- The system prompt is not in the file. The stored chat history does not change,
+  so the model can still find deleted messages with its search tools.
+- If the context outgrows `max_context_tokens`, the bot drops the oldest items
+  and leaves a note. This is a last resort; the model is expected to act first.
+- **Regenerate** starts from the context the answer had. **Cut** is off
+  in these chats: only the model decides what leaves its context.
+- `TOOL_MAX_ITERATIONS` (default 5) limits the tool calls per message. Raise it
+  if the model needs more steps to tidy up.
+
+The shell runs in [bubblewrap](https://github.com/containers/bubblewrap)
+(`apt install bubblewrap`). It has no network, cannot see the bot's files,
+environment or other chats, and can write only to `/context`. A command may run
+for up to 300 seconds, and one file may take up to 32 MB. The total size of
+`/context` is not limited. If the sandbox does not work on the host, new chats
+get the ordinary context, the log says why, and existing self-managed chats
+report a failed `bash` call instead of running it unprotected. Docker needs an
+extra setting, see [deploy.md](deploy.md#self-managed-context-in-docker).
+
 ## Data Directory Layout
 
 The `MEMORY_DATA_DIR` (default `./data`) contains all per-companion
@@ -65,10 +111,12 @@ data:
 data/
 ├── mai_gram.db                              # SQLite database
 ├── <chat_id>/
-│   └── wiki/
-│       ├── 9999_human_name.md               # Wiki entry (importance_key.md)
-│       ├── 7000_first_conversation.md
-│       └── changelog.jsonl                  # Wiki change log
+│   ├── wiki/
+│   │   ├── 9999_human_name.md               # Wiki entry (importance_key.md)
+│   │   ├── 7000_first_conversation.md
+│   │   └── changelog.jsonl                  # Wiki change log
+│   ├── context/transcript.json              # Self-managed context, written by the model
+│   └── context-state/                       # Its checkpoints, images and long outputs
 ├── debug_logs/<chat_id>/                    # LLM call logs (--debug mode)
 └── .console_state.json                      # mai-chat last-used chat ID
 ```

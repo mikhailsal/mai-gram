@@ -849,6 +849,20 @@ class TestGenerateStream:
 
         await provider.close()
 
+    async def test_stream_error_reports_the_reason_from_the_body(
+        self, sample_messages: list[ChatMessage]
+    ) -> None:
+        body = _make_error_response("This model's context length is exceeded")
+        transport = httpx.MockTransport(
+            lambda request: httpx.Response(400, stream=httpx.ByteStream(json.dumps(body).encode()))
+        )
+        provider = OpenRouterProvider(api_key=API_KEY)
+        provider._client = httpx.AsyncClient(transport=transport, base_url="https://test.invalid")
+        with pytest.raises(LLMContextLengthError):
+            async for _ in provider.generate_stream(sample_messages):
+                pass
+        await provider.close()
+
     async def test_stream_usage_chunk_resolves_byok_cost(
         self,
         sample_messages: list[ChatMessage],

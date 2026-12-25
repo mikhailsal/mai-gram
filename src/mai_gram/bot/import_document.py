@@ -124,6 +124,7 @@ async def save_imported_chat(
     template_params_json: str | None,
     messenger: Messenger,
     clear_session: Callable[[str], None],
+    self_managed_context: bool = False,
 ) -> ImportedChatResult | None:
     async with get_session() as db:
         try:
@@ -138,6 +139,7 @@ async def save_imported_chat(
                 reasoning_template=reasoning_template,
                 response_template_name=reasoning_template_name,
                 template_params_json=template_params_json,
+                self_managed_context=self_managed_context,
             )
         except ImportChatConflictError:
             clear_session(message.user_id)

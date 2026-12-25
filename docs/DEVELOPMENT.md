@@ -13,6 +13,7 @@ This installs the development dependencies and the Git pre-commit hook. It uses 
 ```
 src/mai_gram/
 ├── bot/          # Telegram message handling and setup flow
+├── context/      # Context the model edits itself: transcript, sandbox, agent loop
 ├── core/         # Prompt builder, markdown converter
 ├── db/           # SQLAlchemy models, migrations, database
 ├── debug/        # LLM call logger and cost tracker
@@ -295,6 +296,7 @@ make install-hooks
 The [CI workflow](../.github/workflows/ci.yml) runs on pull requests targeting `main`, pushes to `main`, and manual dispatches.
 
 - **Checks** runs `make release-check`, `make check` (including strict mypy), and `make test-cov`. Coverage includes unit tests, CLI tests with stub providers, and serial in-process integration tests. `pyproject.toml` sets the minimum to 92%.
+  CI installs bubblewrap and sets `REQUIRE_SANDBOX_TESTS=1`, so the shell sandbox tests fail there instead of being skipped.
 - **Live provider** runs `make test-functional-live-serial` after **Checks** passes. It runs for branches in this repository. Fork pull requests receive the offline checks. The live job fails on a missing `OPENROUTER_API_KEY` Actions secret.
 
 Add a dedicated `OPENROUTER_API_KEY` under the repository's **Settings → Secrets and variables → Actions** before running live jobs. Set the `OPENROUTER_BASE_URL` Actions variable if CI should use a different endpoint. A developer's `.env` stays local.

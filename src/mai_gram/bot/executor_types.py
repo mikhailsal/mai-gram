@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
+    from mai_gram.context.session import ContextSession
     from mai_gram.db.models import Chat
     from mai_gram.llm.provider import ChatMessage
     from mai_gram.mcp_servers.manager import MCPManager
@@ -49,6 +50,7 @@ class AssistantTurnRequest:
     retry_ref: str | None = None
     regenerate_target_id: int | str | None = None
     persist_generated: Callable[[], Awaitable[bool]] | None = None
+    managed_context: ContextSession | None = None
 
     @property
     def model_for_api(self) -> str:
