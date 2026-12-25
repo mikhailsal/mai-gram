@@ -172,7 +172,7 @@ async def test_message_ids_are_not_recycled_when_upgrading_v9(tmp_path: Path) ->
         await session.delete(rolled_back)
 
     await run_migrations(engine)
-    assert await get_current_version(engine) == 11
+    assert await get_current_version(engine) == 12
     await close_db()
     engine = await init_db(url)
     await run_migrations(engine)
@@ -201,6 +201,30 @@ async def test_message_ids_are_not_recycled_when_upgrading_v9(tmp_path: Path) ->
         session.add(later)
         await session.flush()
         assert later.id > replacement.id
+    await close_db()
+
+
+async def test_v11_upgrade_keeps_ordinary_context_for_existing_chats(tmp_path: Path) -> None:
+    engine = await init_db(f"sqlite+aiosqlite:///{tmp_path / 'history.db'}")
+    async with engine.begin() as conn:
+        await conn.execute(text("ALTER TABLE chats DROP COLUMN self_managed_context"))
+        await conn.execute(
+            text(
+                "INSERT INTO chats (id, user_id, bot_id, llm_model, system_prompt, timezone, "
+                "show_reasoning, show_tool_calls, send_datetime, created_at) VALUES "
+                "('test@bot', 'test', 'bot', 'm', 'p', 'UTC', 1, 1, 1, "
+                "'2026-01-01 00:00:00')"
+            )
+        )
+        await conn.execute(
+            text("INSERT INTO schema_versions (version, description) VALUES (11, 'v11')")
+        )
+    await run_migrations(engine)
+    await run_migrations(engine)
+    async with get_session() as session:
+        chat = await session.get(Chat, "test@bot")
+        assert chat is not None
+        assert chat.self_managed_context is False
     await close_db()
 
 

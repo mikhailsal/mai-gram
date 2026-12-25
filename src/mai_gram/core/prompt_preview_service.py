@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 from sqlalchemy import select
 
 from mai_gram.bot.mcp_manager_factory import MCPManagerFactory
+from mai_gram.context.assembly import open_context_session
 from mai_gram.core.prompt_builder import PromptBuilder
 from mai_gram.db.models import Chat
 from mai_gram.memory.knowledge_base import WikiStore
@@ -68,23 +69,35 @@ class PromptPreviewService:
 
         message_store = MessageStore(session)
         wiki_store = WikiStore(session, data_dir=self._memory_data_dir)
+        window = self._settings.get_max_context_tokens(chat.llm_model)
         prompt_builder = PromptBuilder(
             self._llm,
             message_store,
             wiki_store,
             wiki_context_limit=self._wiki_context_limit,
             short_term_limit=self._short_term_limit,
-            max_context_tokens=self._settings.get_max_context_tokens(chat.llm_model),
+            max_context_tokens=window,
             test_mode=self._test_mode,
         )
         await wiki_store.sync_from_disk(chat.id)
-        context = await prompt_builder.build_context(
-            chat,
-            send_datetime=chat.send_datetime,
-            chat_timezone=chat.timezone,
-            cut_above_message_id=chat.cut_above_message_id,
-        )
         mcp_manager = self._mcp_manager_factory.build_manager(chat, message_store, wiki_store)
+        if chat.self_managed_context:
+            managed_context = await open_context_session(
+                prompt_builder,
+                mcp_manager,
+                chat,
+                data_dir=self._memory_data_dir,
+                window=window,
+                read_only=True,
+            )
+            context = managed_context.request_messages()
+        else:
+            context = await prompt_builder.build_context(
+                chat,
+                send_datetime=chat.send_datetime,
+                chat_timezone=chat.timezone,
+                cut_above_message_id=chat.cut_above_message_id,
+            )
         tools = await mcp_manager.list_all_tools()
         token_count = await self._llm.count_tokens(context)
         return PromptPreview(

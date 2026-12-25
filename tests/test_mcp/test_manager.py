@@ -94,6 +94,14 @@ class TestMCPManager:
         assert len(tools) == 1
         assert tools[0].name == "wiki_read"
 
+    async def test_filters_do_not_apply_to_an_always_enabled_server(self) -> None:
+        manager = MCPManager(enabled_tools=["wiki_read"], disabled_tools=["bash"])
+        manager.register_server(
+            "context", _FakeServer([MCPToolSpec("bash", "", {})]), always_enabled=True
+        )
+        manager.register_server("other", _FakeServer([MCPToolSpec("search", "", {})]))
+        assert [tool.name for tool in await manager.list_all_tools()] == ["bash"]
+
     async def test_disabled_tools_filter(self) -> None:
         manager = MCPManager(disabled_tools=["wiki_write"])
         manager.register_server(

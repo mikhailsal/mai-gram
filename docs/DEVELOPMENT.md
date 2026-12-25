@@ -6,13 +6,14 @@
 make install-dev
 ```
 
-This installs the development dependencies and the Git pre-commit hook.
+This installs the development dependencies and the Git pre-commit hook. It uses `.venv` when the checkout has one and `python3` otherwise.
 
 ## Project Structure
 
 ```
 src/mai_gram/
 ├── bot/          # Telegram message handling and setup flow
+├── context/      # Context the model edits itself: transcript, sandbox, agent loop
 ├── core/         # Prompt builder, markdown converter
 ├── db/           # SQLAlchemy models, migrations, database
 ├── debug/        # LLM call logger and cost tracker
@@ -272,13 +273,17 @@ def test_something_that_needs_real_api(shared_functional_cli, requires_openroute
 ## Linting & Formatting
 
 ```bash
-ruff check .               # Lint
-ruff format .              # Format
-mypy src/mai_gram          # Type check
+make lint                  # Lint
+make format                # Format
+make typecheck             # Type check
 python scripts/check_code_limits.py  # Report-only size audit
 make check                 # All four at once
 make fix                   # Auto-fix lint + reformat
 ```
+
+`pyproject.toml` pins Ruff and mypy, so local checks and CI give the same result. `make` runs them from `.venv` when it exists, then from the main checkout's `.venv` in a linked worktree, then from `python3`. If a check reports a missing module or a different Ruff version, run `make install-dev`.
+
+Update the pins in a separate pull request. Change both Ruff entries, the `dev` extra and `required-version`, to the same version. Then run `make install-dev`, fix what the new versions report, and let CI confirm it.
 
 ## CI and local checks
 
@@ -291,6 +296,7 @@ make install-hooks
 The [CI workflow](../.github/workflows/ci.yml) runs on pull requests targeting `main`, pushes to `main`, and manual dispatches.
 
 - **Checks** runs `make release-check`, `make check` (including strict mypy), and `make test-cov`. Coverage includes unit tests, CLI tests with stub providers, and serial in-process integration tests. `pyproject.toml` sets the minimum to 92%.
+  CI installs bubblewrap and sets `REQUIRE_SANDBOX_TESTS=1`, so the shell sandbox tests fail there instead of being skipped.
 - **Live provider** runs `make test-functional-live-serial` after **Checks** passes. It runs for branches in this repository. Fork pull requests receive the offline checks. The live job fails on a missing `OPENROUTER_API_KEY` Actions secret.
 
 Add a dedicated `OPENROUTER_API_KEY` under the repository's **Settings → Secrets and variables → Actions** before running live jobs. Set the `OPENROUTER_BASE_URL` Actions variable if CI should use a different endpoint. A developer's `.env` stays local.

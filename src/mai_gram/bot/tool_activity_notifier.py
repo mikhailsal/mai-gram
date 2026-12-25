@@ -14,6 +14,7 @@ if TYPE_CHECKING:
     from typing import Any
 
     from mai_gram.bot.conversation_executor import AssistantTurnRequest
+    from mai_gram.context.session import ContextSession
     from mai_gram.db.models import Message
     from mai_gram.llm.provider import ToolCall
     from mai_gram.messenger.base import Messenger
@@ -22,13 +23,18 @@ if TYPE_CHECKING:
 class ToolActivityHistory:
     """Track the pending retry target and any tool turn interrupted by a stop."""
 
-    def __init__(self, retry_ref: str | None) -> None:
+    def __init__(
+        self, retry_ref: str | None, managed_context: ContextSession | None = None
+    ) -> None:
         self.retry_ref = retry_ref
+        self._managed_context = managed_context
         self.incomplete: list[Message] = []
         self._pending_results: set[str] = set()
 
     def record(self, stored: Message) -> None:
         self.retry_ref = stored.history_ref if stored.role == "tool" else None
+        if self._managed_context is not None:
+            self._managed_context.note_persisted(stored.history_ref)
         if stored.role == "assistant":
             calls = parse_persisted_tool_calls(stored.tool_calls, message_id=stored.id) or []
             self._pending_results = {call.id for call in calls}

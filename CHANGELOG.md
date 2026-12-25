@@ -6,6 +6,7 @@ All notable changes to mai-gram are documented here.
 
 ### Added
 
+- Let the model manage its own context in new chats with `self_managed_context` in `bots.toml`. The model edits its transcript with a sandboxed shell, as in Microsoft FreeHand. The option is off by default and needs bubblewrap.
 - Stop an in-progress Telegram reply with `rich_drafts` enabled. The bot publishes the last acknowledged preview as a formatted reply.
 - Publish formatted final answers in Telegram private chats with `rich_drafts` enabled. History controls remain available on rich replies.
 - Preview formatted replies while they stream in Telegram private chats with `rich_drafts` enabled.
@@ -22,6 +23,8 @@ All notable changes to mai-gram are documented here.
 
 ### Fixed
 
+- Report the provider's reason when a streamed request is rejected, including context overflow.
+- Give local checks the same result as CI. Ruff and mypy are pinned and run from the project environment, and offline tests ignore the local `.env` and `config/bots.toml`.
 - Keep Cut and Regenerate usable on older Telegram messages. Opening a legacy action shows the selected turn before changing history.
 - Keep streaming previews readable across Markdown and response templates, including skipped duplicate Telegram edits.
 - Report the installed package version through `mai_gram.__version__`.

@@ -14,7 +14,7 @@ from sqlalchemy.orm import aliased
 from mai_gram.core.md_to_telegram import markdown_to_html
 from mai_gram.db.database import get_session
 from mai_gram.db.history import assistant_message_target, cut_history
-from mai_gram.db.models import Message
+from mai_gram.db.models import Chat, Message
 from mai_gram.messenger.base import IncomingMessage, OutgoingMessage
 
 if TYPE_CHECKING:
@@ -24,6 +24,10 @@ if TYPE_CHECKING:
 
 
 HISTORY_ACTION_UNAVAILABLE = "This history action is no longer available."
+CUT_DISABLED = (
+    "Cut is off in this chat: the model manages its own context. "
+    "Ask it to forget what it no longer needs."
+)
 
 
 _CUT_BADGE = "✂️ [this and above are hidden from the AI]"
@@ -167,6 +171,17 @@ class HistoryActions:
         if row is None or row.role not in ("user", "tool"):
             return None
         return HistoryPreview(row.history_ref, row.timestamp, row.question, row.content, row.role)
+
+    async def refuse_cut(self, message: IncomingMessage) -> bool:
+        """Explain that Cut is off when the model manages the chat's context itself."""
+        async with get_session() as session:
+            chat = await session.get(Chat, self._resolve_chat_id(message))
+        if chat is None or not chat.self_managed_context:
+            return False
+        await self._messenger.send_message(
+            OutgoingMessage(text=CUT_DISABLED, chat_id=message.chat_id)
+        )
+        return True
 
     async def handle_cut_above(
         self,

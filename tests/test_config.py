@@ -3,9 +3,15 @@
 from __future__ import annotations
 
 import os
+from typing import TYPE_CHECKING
 from unittest.mock import patch
 
 from mai_gram.config import Settings, get_settings
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    import pytest
 
 _SETTINGS_ENV_VARS = [
     "TELEGRAM_BOT_TOKEN",
@@ -298,6 +304,17 @@ class TestSettingsLoaders:
         )
         data = settings._load_toml()
         assert "models" in data
+
+    def test_offline_tests_ignore_local_configuration(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        (tmp_path / ".env").write_text("ALLOWED_USERS=1\n", encoding="utf-8")
+        (tmp_path / "config").mkdir()
+        (tmp_path / "config/bots.toml").write_text('[[bots]]\ntoken = "local"\n', encoding="utf-8")
+        monkeypatch.chdir(tmp_path)
+        settings = get_settings()
+        assert settings.get_allowed_user_ids() == set()
+        assert settings.get_bot_configs() == []
 
     def test_reset_settings(self) -> None:
         from mai_gram.config import reset_settings

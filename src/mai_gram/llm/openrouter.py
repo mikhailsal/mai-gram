@@ -390,6 +390,8 @@ class OpenRouterProvider(LLMProvider):
 
         _t0 = _time.monotonic()
         async with self._client.stream("POST", path, json=payload) as response:
+            if not response.is_success:
+                await response.aread()  # the reason for the error is in the body
             self._raise_for_status(response)
             logger.debug(
                 "SSE stream opened (%.1fms after request)",

@@ -63,15 +63,9 @@ class PromptBuilder:
         llm_history = await self._load_llm_history(chat.id, cut_above_message_id)
         loaded_count = len(llm_history)
 
-        template = self._resolve_template(chat)
-        system_prompt = self._build_system_prompt(
-            chat,
-            wiki_entries,
-            now,
-            cut_above_message_id=cut_above_message_id,
-            template=template,
+        system_prompt, prefill = self.build_frame(
+            chat, wiki_entries, now, cut_above_message_id=cut_above_message_id
         )
-        prefill = template.assistant_prefill() if template is not None else None
         llm_history, token_count = await self._truncate_history_for_budget(
             chat.id,
             system_prompt,
@@ -98,6 +92,39 @@ class PromptBuilder:
         )
 
         return context
+
+    def build_frame(
+        self,
+        chat: Chat,
+        wiki_entries: list[KnowledgeEntry] | None = None,
+        now: datetime | None = None,
+        *,
+        cut_above_message_id: int | None = None,
+    ) -> tuple[str, str | None]:
+        """Return what surrounds the history: the system prompt and the answer prefill."""
+        template = self._resolve_template(chat)
+        system_prompt = self._build_system_prompt(
+            chat,
+            wiki_entries or [],
+            now or datetime.now(timezone.utc),
+            cut_above_message_id=cut_above_message_id,
+            template=template,
+        )
+        return system_prompt, template.assistant_prefill() if template is not None else None
+
+    async def load_messages(
+        self, chat_id: str, cut_above_message_id: int | None = None
+    ) -> list[Message]:
+        """Return the stored messages the model may see, oldest first."""
+        recent = await self._message_store.get_recent(
+            chat_id, limit=self._short_term_limit, after_message_id=cut_above_message_id
+        )
+        return sorted(recent, key=lambda message: message.id)
+
+    def to_chat_message(self, message: Message, chat_timezone: str) -> ChatMessage:
+        """Convert a stored message to the form the model sees."""
+        self._chat_timezone = chat_timezone
+        return self._message_to_chat_message(message)
 
     @staticmethod
     def _attach_images_to_last_user_message(
@@ -128,15 +155,8 @@ class PromptBuilder:
         chat_id: str,
         cut_above_message_id: int | None,
     ) -> list[ChatMessage]:
-        recent_messages = await self._message_store.get_recent(
-            chat_id,
-            limit=self._short_term_limit,
-            after_message_id=cut_above_message_id,
-        )
-        llm_history = [
-            self._message_to_chat_message(msg)
-            for msg in sorted(recent_messages, key=lambda message: message.id)
-        ]
+        messages = await self.load_messages(chat_id, cut_above_message_id)
+        llm_history = [self._message_to_chat_message(msg) for msg in messages]
         return self._normalize_conversation(llm_history)
 
     async def _truncate_history_for_budget(

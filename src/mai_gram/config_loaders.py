@@ -33,6 +33,9 @@ class PromptConfig:
     mcp_servers_disabled: list[str] | None = None
 
 
+SELF_MANAGED_CONTEXT_MODES = ("off", "ask", "on")
+
+
 @dataclass
 class BotConfig:
     """Per-bot configuration loaded from ``config/bots.toml``."""
@@ -52,6 +55,7 @@ class BotConfig:
     show_usage: bool | None = None
     show_tool_calls: bool | None = None
     rich_drafts: bool = False
+    self_managed_context: str = "off"
 
     @property
     def buttons_enabled(self) -> bool:
@@ -268,6 +272,17 @@ class ModelsConfigLoader:
         return result
 
 
+def _context_mode(value: object) -> str:
+    if value is None:
+        return "off"
+    if value in SELF_MANAGED_CONTEXT_MODES:
+        return str(value)
+    logger.warning(
+        'Ignoring self_managed_context = %r in bots.toml: use "off", "ask" or "on"', value
+    )
+    return "off"
+
+
 class BotsConfigLoader:
     """Load and mtime-cache ``bots.toml``."""
 
@@ -314,6 +329,7 @@ class BotsConfigLoader:
                         show_usage=entry.get("show_usage"),
                         show_tool_calls=entry.get("show_tool_calls"),
                         rich_drafts=entry.get("rich_drafts") is True,
+                        self_managed_context=_context_mode(entry.get("self_managed_context")),
                     )
                 )
             self._cache = configs

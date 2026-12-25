@@ -11,7 +11,7 @@ import json
 import logging
 from typing import TYPE_CHECKING
 
-from mai_gram.bot import custom_model
+from mai_gram.bot import context_setup, custom_model
 from mai_gram.db.models import Chat
 from mai_gram.messenger.base import OutgoingMessage
 
@@ -58,6 +58,7 @@ def build_chat_record(
         response_template=template_name,
         template_params=params_json,
         custom_model_params=custom_model_params_json,
+        self_managed_context=session.context_mode == "on",
         timezone=settings.default_timezone,
         show_reasoning=prompt_cfg.show_reasoning if prompt_cfg else True,
         show_tool_calls=prompt_cfg.show_tool_calls if prompt_cfg else True,
@@ -82,6 +83,11 @@ async def send_setup_confirmation(
     if session.custom_model_params:
         summary = custom_model.format_params_summary(session.custom_model_params)
         custom_line = f"Custom params: {summary}\n"
+    context_line = ""
+    if chat.self_managed_context:
+        context_line = "Context: managed by the model\n"
+    elif session.context_mode == "unavailable":
+        context_line = context_setup.UNAVAILABLE_NOTICE
     await messenger.send_message(
         OutgoingMessage(
             text=(
@@ -90,6 +96,7 @@ async def send_setup_confirmation(
                 f"{custom_line}"
                 f"Prompt: {system_prompt[:100]}{'...' if len(system_prompt) > 100 else ''}\n"
                 f"Template: {tpl_display}\n"
+                f"{context_line}"
                 f"Reasoning: {reasoning_status} | Tool calls: {toolcalls_status} "
                 f"| Datetime: {datetime_status}\n\n"
                 "Send a message to start chatting.\n"
@@ -185,6 +192,7 @@ async def handle_guest_start(
             allowed_models=allowed_models,
             allowed_prompts=allowed_prompts,
         )
+        new_chat.self_managed_context = await context_setup.enabled_by_default(bot_config)
         async with session_factory() as db:
             db.add(new_chat)
             await db.commit()

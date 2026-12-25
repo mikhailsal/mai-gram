@@ -254,6 +254,7 @@ def _build_workflow_bases(
         settings,
         get_allowed_models=lambda: _allowed_models(settings, bot_config),
         resolve_chat_id=resolve_chat_id,
+        bot_config=bot_config,
     )
     setup_workflow = SetupWorkflow(
         messenger,

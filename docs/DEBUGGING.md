@@ -117,6 +117,7 @@ request JSON.
 | `--command CMD` | Dispatch a slash command (`name` or `name args...`) |
 | `--model MODEL` | Model ID for setup (use with `--start`) |
 | `--prompt NAME` | Prompt template name for setup (use with `--start`) |
+| `--self-managed-context` | Let the model edit its own context (use with `--start`) |
 | `--cb DATA` | Dispatch a callback (button press), repeatable |
 | `--debug` | Enable LLM call logging to JSONL |
 | `--stream-debug` | Show every streaming edit (verbose) |

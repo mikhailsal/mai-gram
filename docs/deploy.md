@@ -54,6 +54,30 @@ file on the server you do **not** need a full rebuild:
 (The image still bakes in a `config/` copy via the `Dockerfile` as a standalone
 fallback; the bind mount overlays it at runtime.)
 
+### Self-managed context in Docker
+
+Bots with [`self_managed_context`](CONFIGURATION.md#self-managed-context) need a
+sandbox that Docker's default profile forbids. Without it such bots create
+ordinary chats and log a warning. To allow it, add this line to `.env` on the
+server and recreate the container:
+
+```bash
+COMPOSE_FILE=docker-compose.yml:docker-compose.sandbox.yml
+```
+
+The extra file turns off Docker's seccomp and AppArmor filters for this
+container, which weakens its isolation from the host. The model's commands stay
+inside bubblewrap. They have no `/proc` there, so `<(...)` and `/dev/stdin` do
+not work in the model's shell.
+
+The file also limits the container to 512 processes. It sets no memory limit; add
+`mem_limit` if people you do not trust use such a bot.
+
+If the log still reports that bubblewrap cannot create a sandbox, the host itself
+restricts user namespaces, for example through
+`kernel.apparmor_restrict_unprivileged_userns` on Ubuntu 24.04 or the
+configuration of an outer LXD container.
+
 ## Prerequisites
 
 - `ssh <your-host>` works and the host has passwordless `sudo` (for `lxc`).

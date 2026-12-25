@@ -11,6 +11,8 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from mai_gram import console_inspection, console_runner
+from mai_gram.config_loaders import BotConfig
+from mai_gram.console_bot_config import resolve_cli_bot_config
 from mai_gram.console_runner import _incoming_command, _parse_command_text
 from mai_gram.core.importer import ImportDataError
 from mai_gram.llm.provider import ChatMessage, LLMAuthenticationError, MessageRole, ToolCall
@@ -655,6 +657,7 @@ async def test_run_dispatches_runtime_and_prints_debug_stats(
         callbacks=[],
         message="hello",
         stream_debug=False,
+        self_managed_context=True,
     )
 
     monkeypatch.setattr(console_runner, "get_settings", lambda: settings)
@@ -678,6 +681,7 @@ async def test_run_dispatches_runtime_and_prints_debug_stats(
     await console_runner._run(args)
 
     dispatch_runtime.assert_awaited_once()
+    assert dispatch_runtime.await_args.kwargs["bot_config"].self_managed_context == "on"
     print_stats.assert_called_once_with({"calls": 1})
     pool.stop_all.assert_awaited_once_with()
     llm.close.assert_awaited_once_with()
@@ -756,19 +760,29 @@ def test_build_custom_model_text_joins_model_and_params() -> None:
 
 
 def test_resolve_cli_bot_config_matches_user_and_tolerates_bad_settings() -> None:
-    from mai_gram.config_loaders import BotConfig
-
     bot_a = BotConfig(token="tok-" + "a", allowed_users=[111, 222])
     bot_b = BotConfig(token="tok-" + "b", allowed_users=[333])
     settings = SimpleNamespace(get_bot_configs=lambda: [bot_a, bot_b])
 
-    assert console_runner._resolve_cli_bot_config(settings, "222") is bot_a
-    assert console_runner._resolve_cli_bot_config(settings, "333") is bot_b
-    assert console_runner._resolve_cli_bot_config(settings, "999") is None
+    assert resolve_cli_bot_config(settings, "222") is bot_a
+    assert resolve_cli_bot_config(settings, "333") is bot_b
+    assert resolve_cli_bot_config(settings, "999") is None
 
     # No loader / non-iterable get_bot_configs -> None (legacy CLI behavior).
-    assert console_runner._resolve_cli_bot_config(SimpleNamespace(), "1") is None
-    assert console_runner._resolve_cli_bot_config(MagicMock(), "1") is None
+    assert resolve_cli_bot_config(SimpleNamespace(), "1") is None
+    assert resolve_cli_bot_config(MagicMock(), "1") is None
+
+
+def test_cli_flag_answers_the_context_question() -> None:
+    bot = BotConfig(token="tok-" + "a", allowed_users=[1], self_managed_context="ask")
+    settings = SimpleNamespace(get_bot_configs=lambda: [bot])
+
+    def mode(user_id: str, flag: bool) -> str | None:
+        config = resolve_cli_bot_config(settings, user_id, self_managed_context=flag)
+        return config and config.self_managed_context
+
+    assert [mode("1", True), mode("1", False)] == ["on", "off"]
+    assert [mode("2", True), mode("2", False)] == ["on", None]
 
 
 @pytest.mark.asyncio

@@ -141,6 +141,16 @@ class TestFormatFunctions:
         assert len(kb[0]) == 1
         assert "cut:42" in kb[0][0][1]
 
+    @pytest.mark.asyncio
+    async def test_replay_without_cut_buttons(self) -> None:
+        messenger = _make_mock_messenger()
+        rows = [_make_mock_message(msg_id=1, role="assistant", content="Answer")]
+        await replay_imported_messages(messenger, "test-chat", rows, delay_seconds=0, can_cut=False)
+        sent = [call.args[0] for call in messenger.send_message.call_args_list]
+        assert any("Answer" in message.text for message in sent)
+        assert all(message.keyboard is None for message in sent)
+        assert not any("Cut" in message.text for message in sent)
+
 
 class TestSendWithRetry:
     """Tests for _send_with_retry()."""

@@ -134,6 +134,7 @@ async def _replay_assistant_message(
     *,
     delay_seconds: float,
     show_tool_calls: bool,
+    can_cut: bool,
 ) -> int:
     content = msg.content or ""
     reasoning = getattr(msg, "reasoning", None)
@@ -148,7 +149,7 @@ async def _replay_assistant_message(
                 tg_chat_id,
                 ["\U0001f916 <i>[AI tool call]</i>"],
                 delay_seconds=delay_seconds,
-                keyboard=_build_cut_keyboard(msg.id),
+                keyboard=_build_cut_keyboard(msg.id) if can_cut else None,
             )
         )
 
@@ -159,7 +160,7 @@ async def _replay_assistant_message(
             tg_chat_id,
             parts,
             delay_seconds=delay_seconds,
-            keyboard=_build_cut_keyboard(msg.id),
+            keyboard=_build_cut_keyboard(msg.id) if can_cut else None,
         )
     )
 
@@ -192,6 +193,7 @@ async def _replay_message(
     *,
     delay_seconds: float,
     show_tool_calls: bool,
+    can_cut: bool,
 ) -> int:
     if msg.role == "system":
         return 0
@@ -209,6 +211,7 @@ async def _replay_message(
             msg,
             delay_seconds=delay_seconds,
             show_tool_calls=show_tool_calls,
+            can_cut=can_cut,
         )
     if msg.role == "tool":
         return await _replay_tool_message(
@@ -275,9 +278,9 @@ def _find_last_assistant_id(messages: list[Message]) -> int | None:
     return None
 
 
-def _build_replay_summary(sent_count: int, *, last_assistant_id: int | None) -> str:
+def _build_replay_summary(sent_count: int, *, offer_cut: bool) -> str:
     summary_parts = [f"\u2705 Import complete! {sent_count} messages replayed."]
-    if last_assistant_id is not None:
+    if offer_cut:
         summary_parts.append(
             'Use the "\u2702 Cut this & above" button on any AI message to trim history.'
         )
@@ -290,12 +293,12 @@ async def _send_replay_summary(
     tg_chat_id: str,
     *,
     sent_count: int,
-    last_assistant_id: int | None,
+    offer_cut: bool,
 ) -> None:
     await _send_with_retry(
         messenger,
         OutgoingMessage(
-            text=_build_replay_summary(sent_count, last_assistant_id=last_assistant_id),
+            text=_build_replay_summary(sent_count, offer_cut=offer_cut),
             chat_id=tg_chat_id,
         ),
     )
@@ -422,13 +425,15 @@ async def replay_imported_messages(
     delay_seconds: float = DELAY_SECONDS,
     progress_interval: int = PROGRESS_INTERVAL,
     show_tool_calls: bool = False,
+    can_cut: bool = True,
 ) -> int:
     """Replay imported messages to a Telegram chat with rate limiting.
 
     Sends each message with appropriate formatting and delays between sends.
     Messages exceeding Telegram's limit are split into multiple parts.
     Flood control errors trigger automatic retry with backoff.
-    Assistant messages get a "Cut this & above" button (on last part).
+    Assistant messages get a "Cut this & above" button (on last part)
+    unless *can_cut* is false.
 
     Returns the number of messages actually sent to Telegram.
     """
@@ -452,6 +457,7 @@ async def replay_imported_messages(
             msg,
             delay_seconds=delay_seconds,
             show_tool_calls=show_tool_calls,
+            can_cut=can_cut,
         )
 
         if sent_count > 0 and sent_count % progress_interval == 0:
@@ -467,7 +473,7 @@ async def replay_imported_messages(
         messenger,
         tg_chat_id,
         sent_count=sent_count,
-        last_assistant_id=_find_last_assistant_id(messages),
+        offer_cut=can_cut and _find_last_assistant_id(messages) is not None,
     )
 
     return sent_count

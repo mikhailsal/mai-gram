@@ -81,6 +81,10 @@ data/<chat_id>/wiki/
 └── 3000_recent_context.md
 ```
 
+### Self-Managed Context
+
+Usually the bot decides which part of the history the model sees. With `self_managed_context` the model decides: its context is a JSON file that it can shorten, reorganize or clean up with a sandboxed shell, and the next request uses the edited file. The approach comes from [Microsoft FreeHand](https://github.com/microsoft/FreeHand). Choose it when a chat is created; the stored chat history stays complete. See [setup and limits](docs/CONFIGURATION.md#self-managed-context).
+
 ### Multi-Bot with Per-Bot Restrictions
 
 Define all your bots in a single `config/bots.toml` file. Each bot can have its own:

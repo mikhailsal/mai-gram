@@ -136,6 +136,11 @@ def _add_setup_arguments(parser: argparse.ArgumentParser) -> None:
         ),
     )
     parser.add_argument(
+        "--self-managed-context",
+        action="store_true",
+        help="With --start: let the model edit its own context (needs bubblewrap).",
+    )
+    parser.add_argument(
         "--template",
         metavar="TEMPLATE_NAME",
         help=(

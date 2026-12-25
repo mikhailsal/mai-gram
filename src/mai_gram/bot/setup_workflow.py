@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select
 
-from mai_gram.bot import custom_model, model_picker, setup_finalizer
+from mai_gram.bot import context_setup, custom_model, model_picker, setup_finalizer
 from mai_gram.bot.setup_templates import (
     get_available_templates_for_bot,
     parse_kv_params,
@@ -41,6 +41,7 @@ class SetupState(str, enum.Enum):
     CHOOSING_TEMPLATE_GROUP = "choosing_template_group"
     CHOOSING_TEMPLATE = "choosing_template"
     CONFIGURING_TEMPLATE_PARAMS = "configuring_template_params"
+    CHOOSING_CONTEXT = "choosing_context"
 
 
 @dataclass
@@ -56,6 +57,7 @@ class SetupSession:
     selected_template: str | None = None
     template_params: dict[str, str] | None = None
     custom_model_params: dict[str, Any] | None = None
+    context_mode: str | None = None
     bot_id: str = ""
 
 
@@ -150,6 +152,10 @@ class SetupWorkflow:
         elif category == "tpl_params" and session.state == SetupState.CONFIGURING_TEMPLATE_PARAMS:
             if value == "__defaults__":
                 session.template_params = None
+            session.bot_id = message.bot_id or session.bot_id
+            await self._finish_setup_from_session(session, message=message)
+        elif category == "context" and session.state == SetupState.CHOOSING_CONTEXT:
+            session.context_mode = "on" if value == "on" else "off"
             session.bot_id = message.bot_id or session.bot_id
             await self._finish_setup_from_session(session, message=message)
 
@@ -440,6 +446,8 @@ class SetupWorkflow:
         message: IncomingMessage | None = None,
     ) -> None:
         """Complete setup using all values stored in the session."""
+        if await context_setup.ask_if_needed(self._messenger, session, self._bot_config):
+            return
         if message is None:
             from mai_gram.messenger.base import MessageType
 
@@ -452,35 +460,16 @@ class SetupWorkflow:
                 message_type=MessageType.TEXT,
                 bot_id=session.bot_id,
             )
-        await self._finish_setup(
-            message,
-            session,
-            session.selected_prompt_text,
-            prompt_name=session.selected_prompt_name,
-            template_name=session.selected_template,
-            template_params=session.template_params,
-        )
-
-    async def _finish_setup(
-        self,
-        message: IncomingMessage,
-        session: SetupSession,
-        system_prompt: str,
-        *,
-        prompt_name: str | None = None,
-        template_name: str | None = None,
-        template_params: dict[str, str] | None = None,
-    ) -> None:
         await setup_finalizer.complete_setup(
             self._messenger,
             message,
             session,
-            system_prompt,
+            session.selected_prompt_text,
             chat_id=self._resolve_chat_id(message),
             settings=self._settings,
-            prompt_name=prompt_name,
-            template_name=template_name,
-            template_params=template_params,
+            prompt_name=session.selected_prompt_name,
+            template_name=session.selected_template,
+            template_params=session.template_params,
             session_factory=get_session,
         )
         self.clear_setup_session(message.user_id)
