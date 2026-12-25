@@ -24,8 +24,13 @@ GREEN := \033[32m
 YELLOW := \033[33m
 RESET := \033[0m
 
-# Python interpreter
-PYTHON := python3
+# Python interpreter: the checkout's virtual environment when it has one
+PYTHON := $(or $(wildcard .venv/bin/python),python3)
+
+# Linked worktrees share the Git hook but rarely have their own environment, so the
+# linters may come from the main checkout.
+MAIN_CHECKOUT := $(shell dirname "$$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)")
+LINT_PYTHON := $(firstword $(wildcard .venv/bin/python $(MAIN_CHECKOUT)/.venv/bin/python) python3)
 PYTEST ?= pytest
 
 # Default test chat ID
@@ -56,6 +61,7 @@ install: ## Install the package (production dependencies only)
 	$(PYTHON) -m pip install -e .
 
 install-dev: ## Install the package with development dependencies + git hooks
+	@$(PYTHON) -m pip --version >/dev/null 2>&1 || $(PYTHON) -m ensurepip
 	$(PYTHON) -m pip install -e ".[dev]"
 	@$(MAKE) install-hooks
 
@@ -158,19 +164,19 @@ test-fast: ## Run tests excluding slow markers
 ##@ Code Quality
 
 lint: ## Check code with ruff linter
-	ruff check .
+	$(LINT_PYTHON) -m ruff check .
 
 lint-fix: ## Auto-fix linting issues
-	ruff check --fix .
+	$(LINT_PYTHON) -m ruff check --fix .
 
 format: ## Format code with ruff
-	ruff format .
+	$(LINT_PYTHON) -m ruff format .
 
 format-check: ## Check code formatting (without changes)
-	ruff format --check .
+	$(LINT_PYTHON) -m ruff format --check .
 
 typecheck: ## Run mypy type checker
-	mypy src/mai_gram
+	$(LINT_PYTHON) -m mypy src/mai_gram
 
 size-check: ## Enforce Python file/function size limits
 	$(PYTHON) scripts/check_code_limits.py --enforce

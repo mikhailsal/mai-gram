@@ -16,11 +16,12 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
-from mai_gram.config import Settings
+from mai_gram.config import Settings, reset_settings
 from mai_gram.db.models import Base
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator
+    from collections.abc import AsyncGenerator, Iterator
+    from pathlib import Path
 
 # In-memory SQLite URL for tests
 TEST_DATABASE_URL = "sqlite+aiosqlite:///:memory:"
@@ -111,6 +112,24 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
             other_tests.append(item)
 
     items[:] = other_tests + local_tests + live_tests
+
+
+@pytest.fixture(autouse=True)
+def _isolated_settings(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> Iterator[None]:
+    """Keep the developer's ``.env``, environment and ``bots.toml`` out of offline tests."""
+    if {"functional_live", "functional"} & set(request.node.keywords):
+        yield  # Live tests need the real API key.
+        return
+    monkeypatch.setitem(Settings.model_config, "env_file", None)
+    for name in list(os.environ):
+        if name.lower() in Settings.model_fields:
+            monkeypatch.delenv(name)
+    monkeypatch.setenv("BOTS_CONFIG_PATH", str(tmp_path / "missing-bots.toml"))
+    reset_settings()
+    yield
+    reset_settings()
 
 
 @pytest.fixture

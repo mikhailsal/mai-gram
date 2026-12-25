@@ -26,8 +26,8 @@ dev = [
     "pytest-asyncio>=0.23",
     "pytest-cov>=5.0",
     "pytest-xdist>=3.6",
-    "ruff>=0.5.0",
-    "mypy>=1.10",
+    "ruff==0.17.8",
+    "mypy==2.4.1",
     "watchfiles>=1.0.0",
 ]
 
@@ -35,6 +35,7 @@ dev = [
 mai-chat = "mai_gram.console_runner:main"
 
 [tool.ruff]
+required-version = "==0.17.8"  # Keep equal to the pin in the dev extra.
 target-version = "py310"
 line-length = 100
 
