@@ -106,8 +106,8 @@ The shell runs in [bubblewrap](https://github.com/containers/bubblewrap)
 (`apt install bubblewrap`). It has no network, cannot see the bot's files,
 environment or other chats, and can write only to `/context`. All commands of one
 answer share 300 seconds. A command may start up to 128 processes, and one file
-may take up to 32 MB. The total size of `/context` and the total memory are not
-limited, so let strangers use such a bot only on a host where that is acceptable.
+may take up to 32 MB. The total size of `/context` and the total memory (files in
+`/tmp` use memory too) are not limited, so let strangers use such a bot only on a host where that is acceptable.
 
 If the sandbox does not work on the host, new chats get the ordinary context, the
 log says why, and existing self-managed chats report a failed `bash` call instead

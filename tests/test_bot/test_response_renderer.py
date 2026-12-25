@@ -63,6 +63,12 @@ class TestResponseRenderer:
             in renderer._user_friendly_error(LLMContextLengthError("too long")).lower()
         )
         assert (
+            "cut this"
+            not in renderer._user_friendly_error(
+                LLMContextLengthError("too long"), can_cut=False
+            ).lower()
+        )
+        assert (
             "http 503"
             in renderer._user_friendly_error(LLMProviderError("busy", status_code=503)).lower()
         )

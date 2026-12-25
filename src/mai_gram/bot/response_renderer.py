@@ -107,7 +107,7 @@ class ResponseRenderer:
         logger.error("Could not deliver error message after %d attempts", max_attempts)
 
     @staticmethod
-    def _user_friendly_error(exc: BaseException) -> str:
+    def _user_friendly_error(exc: BaseException, *, can_cut: bool = True) -> str:
         """Map an exception to a user-facing error message with actionable advice."""
         if isinstance(exc, LLMAuthenticationError):
             return (
@@ -128,10 +128,12 @@ class ResponseRenderer:
                 "Use /reset and /start to choose a different model."
             )
         if isinstance(exc, LLMContextLengthError):
+            cut = (
+                'Use "✂ Cut this & above" on a message to trim history, or ' if can_cut else "Use "
+            )
             return (
                 "❌ The conversation is too long for this model's context window.\n\n"
-                'Use "✂ Cut this & above" on a message to trim history, '
-                "or /reset to start fresh."
+                f"{cut}/reset to start fresh."
             )
         if isinstance(exc, LLMProviderError):
             status = f" (HTTP {exc.status_code})" if exc.status_code else ""

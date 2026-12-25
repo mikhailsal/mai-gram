@@ -6,9 +6,9 @@ from typing import Any
 
 from mai_gram.context.items import (
     NO_RESULT,
-    last_user_index,
     message_from_item,
     outgoing_items,
+    question_index,
     repair_tool_pairs,
     weight,
 )
@@ -101,6 +101,6 @@ def test_an_image_weighs_the_same_whatever_its_size() -> None:
 
 def test_harness_lines_do_not_count_as_the_user() -> None:
     items = [_user("old"), _user("current"), _call("a"), _result("a"), _user("[harness] turn 1")]
-    assert last_user_index(items) == 1
-    assert last_user_index([_call("a"), _result("a")]) == 1
-    assert last_user_index([]) == 0
+    assert question_index(items, "") == 1
+    assert question_index([_call("a"), _result("a")], "") == 1
+    assert question_index([], "") == 0

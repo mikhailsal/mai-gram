@@ -6,6 +6,7 @@ there, reads regular files only, and keeps its own records in ``context-state/``
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -106,8 +107,10 @@ def unlock_directories(root: Path) -> None:
     for directory, names, _ in os.walk(root):
         for name in names:
             child = Path(directory) / name
-            if not child.is_symlink():
-                child.chmod(0o700)
+            # A path can be too long for the system; such a directory is left as it is.
+            with contextlib.suppress(OSError):
+                if not child.is_symlink():
+                    child.chmod(0o700)
 
 
 def read_regular(root: Path, relative: str, limit: int) -> bytes:
@@ -145,14 +148,13 @@ def copy_regular_files(source: Path, target: Path) -> list[str]:
             try:
                 str(relative).encode("utf-8")
                 data = read_regular(source, str(relative), MAX_TRANSCRIPT_BYTES)
+                copied += len(data)
+                if copied > _MAX_COPIED_BYTES:
+                    return [*skipped, f"everything after {str(relative)!r}"]
+                (target / relative).parent.mkdir(parents=True, exist_ok=True)
+                (target / relative).write_bytes(data)
             except (OSError, ValueError):
                 skipped.append(repr(str(relative)))
-                continue
-            copied += len(data)
-            if copied > _MAX_COPIED_BYTES:
-                return [*skipped, f"everything after {str(relative)!r}"]
-            (target / relative).parent.mkdir(parents=True, exist_ok=True)
-            (target / relative).write_bytes(data)
     return skipped
 
 

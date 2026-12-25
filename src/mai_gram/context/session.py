@@ -15,9 +15,10 @@ from mai_gram.context.items import (
     harness_item,
     is_image_message,
     item_from_message,
-    last_user_index,
+    item_text,
     message_from_item,
     outgoing_items,
+    question_index,
     repair_tool_pairs,
     weight,
     without_images,
@@ -96,12 +97,16 @@ class ContextSession:
         self._persisted_ref: str | None = None
         self._outputs = 0
         self._unsaved = False
+        self._question = ""
 
     # -- Between turns ----------------------------------------------------
 
     def begin(self, rows: list[HistoryRow]) -> None:
         """Bring the transcript up to the last stored message and save it."""
         self.paths.prepare()
+        if self.state.spare_checkpoint not in {_checkpoint_name(row.ref) for row in rows}:
+            # An answer is being regenerated. If that fails, the chat goes on from the old one.
+            self.state.spare_checkpoint = None
         self.preview(rows)
         self._trim_to_window()
         self._save()
@@ -117,6 +122,8 @@ class ContextSession:
         self.items = [*self.items, *added]
         self._last_good = [*self._last_good, *added]
         self.state.tail_ref = rows[-1].ref if rows else None
+        questions = [row.item for row in rows if row.item.get("role") == "user"]
+        self._question = item_text(questions[-1]) if questions else ""
 
     def _resolve(self, rows: list[HistoryRow]) -> int:
         """Load the newest transcript that covers *rows*; return the first row it lacks."""
@@ -155,11 +162,12 @@ class ContextSession:
     def accept(self, usage: TokenUsage | None, cost: float | None) -> None:
         """Record a completed response: the API took the transcript as it is."""
         state = self.state
+        unsaved = self._unsaved or state.edited_pending
         self._last_good = list(self.items)
         state.turn += 1
         state.edited_pending = False
         self._outputs = 0
-        if self._unsaved:
+        if unsaved:
             self._save()
         if usage is None:
             return
@@ -204,7 +212,9 @@ class ContextSession:
         """
         overflow = _is_overflow(error)
         rejected = _rejects_items(error)
-        if self.state.edited_pending and (overflow or rejected):
+        # Undoing an edit that made the transcript smaller would not make room.
+        grew = weight(self.items) > weight(self._last_good)
+        if self.state.edited_pending and (rejected or (overflow and grew)):
             self.items = list(self._last_good)
             self.state.edited_pending = False
             self.state.notes.append(
@@ -247,7 +257,7 @@ class ContextSession:
             return
         if not self.state.edited_pending:
             # A rollback undoes the edit, not the calls that have already run.
-            self._last_good = self.items
+            self._last_good = list(self.items)
         extra = edited[len(before) :]
         views_images = bool(extra) and all(map(is_image_message, extra))
         if tail and views_images and edited[: len(before)] == before:
@@ -305,7 +315,7 @@ class ContextSession:
 
     def _drop_oldest(self, target: int) -> bool:
         """Drop the oldest items down to *target* weight, never the current user message."""
-        protected = last_user_index(self.items)
+        protected = question_index(self.items, self._question)
         size = weight(self.items)
         count = 0
         while count < protected and size > target:
@@ -331,8 +341,9 @@ class ContextSession:
         self.state.sha = digest(raw)
         if self.state.tail_ref is not None:
             name = _checkpoint_name(self.state.tail_ref)
+            is_new = not (self.paths.checkpoints / name).exists()
             self.paths.write(self.paths.checkpoints / name, raw)
-            self._prune_checkpoints(name, answered=answered)
+            self._prune_checkpoints(name, is_new=is_new, answered=answered)
         self._unsaved = False
         if not self.state.edited_pending:
             self._last_good = list(self.items)
@@ -363,12 +374,14 @@ class ContextSession:
     def _read_checkpoint(self, ref: str) -> list[Item] | None:
         return self._read_items(f"checkpoints/{_checkpoint_name(ref)}")
 
-    def _prune_checkpoints(self, name: str, *, answered: bool) -> None:
+    def _prune_checkpoints(self, name: str, *, is_new: bool, answered: bool) -> None:
         """Keep the newest checkpoint and the one each answer was made from."""
         previous = self.state.spare_checkpoint
-        self.state.spare_checkpoint = name
-        if previous is not None and previous != name and not answered:
-            (self.paths.checkpoints / previous).unlink(missing_ok=True)
+        if previous != name:
+            # One that already existed is being regenerated from: the old answer needs it.
+            self.state.spare_checkpoint = name if is_new else None
+            if previous is not None and not answered:
+                (self.paths.checkpoints / previous).unlink(missing_ok=True)
         saved = sorted(self.paths.checkpoints.iterdir(), key=lambda path: path.stat().st_mtime_ns)
         for path in saved[:-_KEPT_CHECKPOINTS]:
             path.unlink(missing_ok=True)

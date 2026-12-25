@@ -131,7 +131,9 @@ class ConversationExecutor:
                 await discard_failed_delivery(
                     self._messenger, request.telegram_chat_id, sent_msg_ids
                 )
-            error_text = self._renderer._user_friendly_error(exc)
+            error_text = self._renderer._user_friendly_error(
+                exc, can_cut=not request.chat.self_managed_context
+            )
         else:
             return await self._complete_turn(
                 request, sent_msg_ids, outcome, saved_msg, parsed, template

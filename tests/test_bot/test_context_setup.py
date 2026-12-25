@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import shutil
 import time
 import zipfile
 from typing import TYPE_CHECKING, Any
@@ -18,7 +19,7 @@ from mai_gram.bot.reset_workflow import ResetWorkflow
 from mai_gram.bot.setup_finalizer import handle_guest_start
 from mai_gram.bot.setup_workflow import SetupSession, SetupState, SetupWorkflow
 from mai_gram.config_loaders import BotConfig, BotsConfigLoader
-from mai_gram.context.files import ContextPaths
+from mai_gram.context.files import ContextPaths, unlock_directories
 from mai_gram.db.models import Chat
 from mai_gram.messenger.base import IncomingMessage, MessageType, SendResult
 
@@ -283,6 +284,29 @@ async def test_reset_backs_up_the_transcript_and_deletes_locked_directories(
     assert contents["context/transcript.json"] == b'{"items": []}'
     assert contents["context/locked/inner/notes.md"] == b"notes"
     assert contents[f"images/{image}"] == b"photo"
+
+
+async def test_a_path_too_long_to_copy_does_not_stop_the_reset(
+    reset: ResetWorkflow, tmp_path: Path
+) -> None:
+    paths = ContextPaths.for_chat(tmp_path, "test-chat")
+    paths.prepare()
+    paths.write(paths.transcript, b'{"items": []}')
+    directory = os.open(paths.context, os.O_RDONLY)
+    for _ in range(20):
+        os.mkdir("d" * 250, dir_fd=directory)
+        child = os.open("d" * 250, os.O_RDONLY, dir_fd=directory)
+        os.close(directory)
+        directory = child
+    os.close(os.open("deep", os.O_CREAT | os.O_WRONLY, dir_fd=directory))
+    os.close(directory)
+
+    archive = await reset.create_reset_backup("test-chat")
+    assert archive is not None
+    with zipfile.ZipFile(archive) as backup:
+        assert any(name.endswith("context/transcript.json") for name in backup.namelist())
+    unlock_directories(paths.context)
+    shutil.rmtree(paths.root)
 
 
 async def test_backup_does_not_follow_a_link_the_model_made(

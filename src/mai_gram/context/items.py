@@ -147,13 +147,20 @@ def repair_tool_pairs(items: list[Item]) -> list[Item]:
     return repaired
 
 
-def last_user_index(items: list[Item]) -> int:
-    """Index of the newest message a person wrote; what precedes it may be dropped."""
-    for index in range(len(items) - 1, -1, -1):
-        item = items[index]
-        if item.get("role") == "user" and not item_text(item).startswith(HARNESS_PREFIX):
-            return index
-    return max(len(items) - 1, 0)
+def question_index(items: list[Item], question: str) -> int:
+    """Index of the message the model is answering; what precedes it may be dropped.
+
+    An image the model added is a user message too, so the text of the question decides. If
+    the model removed or rewrote the question, the newest other user message stands in.
+    """
+    written = [
+        (index, item_text(item)) for index, item in enumerate(items) if item.get("role") == "user"
+    ]
+    written = [(index, text) for index, text in written if not text.startswith(HARNESS_PREFIX)]
+    asked = [index for index, text in written if question and text.startswith(question)]
+    if asked:
+        return asked[-1]
+    return written[-1][0] if written else max(len(items) - 1, 0)
 
 
 def outgoing_items(items: list[Item], load_image: Callable[[str], bytes]) -> list[Item]:

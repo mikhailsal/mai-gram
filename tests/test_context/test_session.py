@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from mai_gram.context.files import ContextPaths, dump_items, parse_items
-from mai_gram.context.items import last_user_index
+from mai_gram.context.items import question_index
 from mai_gram.context.session import ContextSession, HistoryRow
 from mai_gram.llm.provider import (
     ChatMessage,
@@ -257,6 +257,62 @@ def test_damaged_records_fall_back_to_the_history(paths: ContextPaths, state: st
     assert _texts(_open(paths, _row("u1", "one")).items) == ["one"]
 
 
+def test_failed_regeneration_keeps_the_context_of_the_old_answer(paths: ContextPaths) -> None:
+    question = [_row("u1", "one"), _row("u2", "two")]
+    _open(paths, question[0])
+    _edit(paths, [_user("edited")])
+    session = _open(paths, *question)
+    before = list(session.items)
+    _answer(session, "old", "a2")
+
+    _open(paths, *question)  # a regeneration that never produces an answer
+    _open(paths, *question, _row("a2", "old", "assistant"), _row("u3", "three"))
+    assert _open(paths, *question).items == before
+
+
+def test_regeneration_failing_after_a_tool_turn_keeps_the_old_context(
+    paths: ContextPaths,
+) -> None:
+    asked = [_row("u1", "one"), _row("t1", "", "assistant")]
+    session = _open(paths, asked[0])
+    _edit(paths, [_user("compacted")])
+    session.note_persisted("t1")
+    session.complete_tool_turn(_tool_turn())
+    before = list(session.items)
+    _answer(session, "old", "a1")
+
+    failed = _open(paths, *asked)
+    failed.note_persisted("t2")
+    failed.complete_tool_turn(_tool_turn())
+    following = _open(paths, *asked, _row("a1", "old", "assistant"), _row("u2", "two"))
+    assert _texts(following.items)[0] == "compacted"
+    assert "one" not in _texts(following.items)
+    assert _open(paths, *asked).items == before
+
+
+def test_accepted_edit_survives_a_turn_without_an_answer(paths: ContextPaths) -> None:
+    question = _row("u1", "one")
+    session = _open(paths, question)
+    _edit(paths, [_user("edited")])
+    session.complete_tool_turn(_tool_turn())
+    session.accept(None, None)
+
+    following = _open(paths, question, _row("u2", "two"))
+    before = list(following.items)
+    assert following.recover(LLMProviderError("bad", status_code=400)) is False
+    assert following.items == before
+
+
+def test_overflow_does_not_undo_an_edit_that_made_room(paths: ContextPaths) -> None:
+    session = _open(paths, _row("u1", "long " * 2000), _row("u2", "question"))
+    session.accept(None, None)
+    _edit(paths, [_user("summary"), _user("question")])
+    session.complete_tool_turn(_tool_turn())
+    session.recover(LLMContextLengthError("too long"))
+    assert "long " * 2000 not in _texts(session.items)
+    assert "question" in _texts(session.items)
+
+
 def test_regeneration_context_survives_many_turns(
     paths: ContextPaths, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -281,6 +337,39 @@ def test_regeneration_context_survives_many_turns(
     assert "rebuilt from the full chat history" in forgotten.items[-1]["content"]
 
 
+def _with_image(paths: ContextPaths, text: str = "") -> dict[str, Any]:
+    image = {"type": "image_url", "image_url": {"url": paths.add_image(b"\xff\xd8\xff photo")}}
+    return {"role": "user", "content": [{"type": "text", "text": text}, image]}
+
+
+def test_refused_image_the_model_added_is_undone(paths: ContextPaths) -> None:
+    session = _open(paths, _row("u1", "draw"))
+    session.accept(None, None)
+    _edit(paths, [*session.items, _with_image(paths)])
+    session.complete_tool_turn(_tool_turn())
+    assert session.recover(LLMProviderError("bad image", status_code=400)) is True
+    assert _texts(session.items)[:3] == ["draw", "", "done"]
+    assert all(isinstance(item["content"], str) for item in session.items)
+
+
+@pytest.mark.parametrize("photo", [False, True])
+def test_overflow_keeps_the_question_before_an_added_image(
+    paths: ContextPaths, photo: bool
+) -> None:
+    paths.prepare()
+    question = _with_image(paths, "current question") if photo else _user("current question")
+    session = _open(paths, _row("u1", "old " * 500), HistoryRow("u2", question))
+    session.accept(None, None)
+    _edit(paths, [*session.items, _with_image(paths, "label")])
+    session.complete_tool_turn(_tool_turn())
+    session.accept(None, None)
+    assert session.recover(LLMProviderError("refused image", status_code=400)) is True
+    while session.recover(LLMContextLengthError("too long")):
+        pass
+    assert "old " * 500 not in _texts(session.items)
+    assert any("current question" in text for text in _texts(session.items))
+
+
 def test_refused_image_does_not_block_the_chat(paths: ContextPaths) -> None:
     paths.prepare()
     image = paths.add_image(b"\xff\xd8\xff photo")
@@ -299,7 +388,7 @@ def test_refused_image_does_not_block_the_chat(paths: ContextPaths) -> None:
     (item,) = _file(paths)
     assert image in item["content"][1]["text"]
     assert "support image input" in item["content"][1]["text"]
-    assert last_user_index([_user("before"), item, _user("[harness] note")]) == 1
+    assert question_index([_user("before"), item, _user("[harness] note")], "") == 1
 
 
 @pytest.mark.parametrize(
