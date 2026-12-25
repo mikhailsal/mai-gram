@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 from typing import TYPE_CHECKING, Any
 
@@ -61,6 +62,20 @@ def item_text(item: Item) -> str:
     return "\n".join(part for part in parts if isinstance(part, str))
 
 
+def question_text(item: Item) -> str | None:
+    """What a person wrote in the item; an image the bot described in words is not part of it."""
+    content = item.get("content")
+    if not isinstance(content, list):
+        return content if isinstance(content, str) else None
+    texts = [part.get("text") for part in content if isinstance(part, dict)]
+    return next((text for text in texts if isinstance(text, str)), None)
+
+
+def is_answer(item: Item) -> bool:
+    """Whether the item is a reply the user received, not a step towards one."""
+    return item.get("role") == "assistant" and not item.get("tool_calls")
+
+
 def is_image_part(part: Any) -> bool:
     return isinstance(part, dict) and part.get("type") == "image_url"
 
@@ -95,14 +110,30 @@ def weight(items: list[Item]) -> int:
     return text + images * _IMAGE_WEIGHT
 
 
-def without_images(items: list[Item], reason: str) -> list[Item]:
-    """Replace every image with its path and the reason why it is not shown."""
+def _image_reference(part: Item) -> Any:
+    image = part.get("image_url")
+    return image.get("url") if isinstance(image, dict) else image
+
+
+def _image_key(part: Item) -> str:
+    return hashlib.sha256(json.dumps(_image_reference(part)).encode()).hexdigest()[:32]
+
+
+def image_keys(items: list[Item]) -> set[str]:
+    """Short names of all images the items show."""
+    contents = [item["content"] for item in items if isinstance(item.get("content"), list)]
+    return {_image_key(part) for content in contents for part in content if is_image_part(part)}
+
+
+def without_images(
+    items: list[Item], reason: str, *, keep: frozenset[str] = frozenset()
+) -> list[Item]:
+    """Replace the images, except those in *keep*, with their paths and the reason."""
 
     def replace(part: Any) -> Any:
-        if not is_image_part(part):
+        if not is_image_part(part) or _image_key(part) in keep:
             return part
-        image = part.get("image_url")
-        reference = image.get("url") if isinstance(image, dict) else image
+        reference = _image_reference(part)
         path = reference if isinstance(reference, str) and len(reference) < 300 else "(inline)"
         # The prefix must not come first: it would hide that a person sent this message.
         return _text_part(f"Image {path} {HARNESS_PREFIX} removed, the API refused it: {reason}")
@@ -147,20 +178,20 @@ def repair_tool_pairs(items: list[Item]) -> list[Item]:
     return repaired
 
 
-def question_index(items: list[Item], question: str) -> int:
+def question_index(items: list[Item], question: str | None) -> int:
     """Index of the message the model is answering; what precedes it may be dropped.
 
     An image the model added is a user message too, so the text of the question decides. If
-    the model removed or rewrote the question, the newest other user message stands in.
+    the model removed or rewrote the question, the newest other message of the user stands in.
     """
-    written = [
-        (index, item_text(item)) for index, item in enumerate(items) if item.get("role") == "user"
+    users = [
+        index
+        for index, item in enumerate(items)
+        if item.get("role") == "user" and not item_text(item).startswith(HARNESS_PREFIX)
     ]
-    written = [(index, text) for index, text in written if not text.startswith(HARNESS_PREFIX)]
-    asked = [index for index, text in written if question and text.startswith(question)]
-    if asked:
-        return asked[-1]
-    return written[-1][0] if written else max(len(items) - 1, 0)
+    asked = [index for index in users if question_text(items[index]) == question is not None]
+    written = [index for index in users if not is_image_message(items[index])]
+    return (asked or written or users or [max(len(items) - 1, 0)])[-1]
 
 
 def outgoing_items(items: list[Item], load_image: Callable[[str], bytes]) -> list[Item]:

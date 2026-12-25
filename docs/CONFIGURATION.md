@@ -83,7 +83,8 @@ How it works:
   tokens, cost and elapsed time.
 - A file that cannot be parsed is ignored, and the model is told why. If the
   provider rejects an edited transcript, the bot restores the last accepted one,
-  adds the error text and repeats the request.
+  adds the error text and repeats the request. An edit counts as accepted as soon
+  as the answer to it begins; after that it is not undone.
 - The system prompt is not in the file. The stored chat history does not change,
   so the model can still find deleted messages with its search tools.
 - If the context outgrows `max_context_tokens`, the bot drops the oldest items
@@ -91,14 +92,15 @@ How it works:
   With `max_context_tokens = 0` there is no such limit, and an untidy context can
   grow, and cost more per request, until the provider rejects it.
 - **Regenerate** starts from the context the answer had. The bot keeps this
-  context for about the last 50 answers. For an older answer it falls back to an
+  context for the last 25 to 50 answers. For an older answer it falls back to an
   earlier stored context or to the full history. **Cut** is off in these chats:
   only the model decides what leaves its context.
 - If the provider refuses an image, for example because the model takes only
   text, the bot replaces the images with their file paths and repeats the
-  request. The files stay in `/images`.
+  request. It starts with the images the provider has not taken before. The files
+  stay in `/images`.
 - `/reset` puts the model's files and the user's images into its backup, up to
-  256 MB of each.
+  256 MB of each. Directories nested deeper than 50 levels are left out.
 - `TOOL_MAX_ITERATIONS` (default 5) limits the tool calls per message. Raise it
   if the model needs more steps to tidy up.
 
@@ -107,7 +109,8 @@ The shell runs in [bubblewrap](https://github.com/containers/bubblewrap)
 environment or other chats, and can write only to `/context`. All commands of one
 answer share 300 seconds. A command may start up to 128 processes, and one file
 may take up to 32 MB. The total size of `/context` and the total memory (files in
-`/tmp` use memory too) are not limited, so let strangers use such a bot only on a host where that is acceptable.
+`/tmp` use memory too) are not limited, so let strangers use such a bot only on a
+host where that is acceptable.
 
 If the sandbox does not work on the host, new chats get the ordinary context, the
 log says why, and existing self-managed chats report a failed `bash` call instead

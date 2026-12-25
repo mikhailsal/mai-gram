@@ -19,7 +19,7 @@ from mai_gram.bot.reset_workflow import ResetWorkflow
 from mai_gram.bot.setup_finalizer import handle_guest_start
 from mai_gram.bot.setup_workflow import SetupSession, SetupState, SetupWorkflow
 from mai_gram.config_loaders import BotConfig, BotsConfigLoader
-from mai_gram.context.files import ContextPaths, unlock_directories
+from mai_gram.context.files import ContextPaths, remove_tree
 from mai_gram.db.models import Chat
 from mai_gram.messenger.base import IncomingMessage, MessageType, SendResult
 
@@ -305,7 +305,7 @@ async def test_a_path_too_long_to_copy_does_not_stop_the_reset(
     assert archive is not None
     with zipfile.ZipFile(archive) as backup:
         assert any(name.endswith("context/transcript.json") for name in backup.namelist())
-    unlock_directories(paths.context)
+    remove_tree(paths.context)
     shutil.rmtree(paths.root)
 
 

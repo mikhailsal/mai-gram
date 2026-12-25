@@ -87,6 +87,13 @@ async def _stream_request(
                     yield chunk
             return
         except LLMError as exc:
-            started = state.content_parts or state.reasoning_parts or state.tool_call_deltas
-            if started or not session.recover(exc):
+            if _has_started(state) or not session.recover(exc):
                 raise
+        finally:
+            # Even if an outage or the user cuts the answer short, the API took the transcript.
+            if _has_started(state):
+                session.accept_items()
+
+
+def _has_started(state: _StreamIterationState) -> bool:
+    return bool(state.content_parts or state.reasoning_parts or state.tool_call_deltas)

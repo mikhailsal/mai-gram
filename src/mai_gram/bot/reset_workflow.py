@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Protocol
 
 from sqlalchemy import func, select
 
-from mai_gram.context.files import ContextPaths, copy_regular_files, unlock_directories
+from mai_gram.context.files import ContextPaths, copy_regular_files, remove_tree
 from mai_gram.db.database import get_session
 from mai_gram.db.models import Chat, Message
 from mai_gram.messenger.base import IncomingMessage, OutgoingMessage
@@ -153,10 +153,19 @@ class ResetWorkflow:
             if skipped:
                 logger.warning("Not in the backup of chat %s: %s", chat_id, ", ".join(skipped[:20]))
 
-    async def execute_reset(self, message: IncomingMessage, chat_id: str) -> None:
-        """Create a backup and then delete the chat and its artifacts."""
+    def _delete_chat_files(self, chat_id: str) -> None:
         import shutil
 
+        context = ContextPaths.for_chat(self._memory_data_dir, chat_id).context
+        try:
+            if context.is_dir():
+                remove_tree(context)
+        except OSError:
+            logger.exception("Could not delete the context files of chat %s", chat_id)
+        shutil.rmtree(Path(self._memory_data_dir) / chat_id, ignore_errors=True)
+
+    async def execute_reset(self, message: IncomingMessage, chat_id: str) -> None:
+        """Create a backup and then delete the chat and its artifacts."""
         await self._messenger.send_message(
             OutgoingMessage(
                 text="💾 Creating backup...",
@@ -173,8 +182,7 @@ class ResetWorkflow:
                 await session.commit()
                 chat_data_dir = Path(self._memory_data_dir) / chat_id
                 if chat_data_dir.exists():
-                    unlock_directories(chat_data_dir / "context")
-                    shutil.rmtree(chat_data_dir, ignore_errors=True)
+                    self._delete_chat_files(chat_id)
                 if backup_path:
                     result_text = (
                         "✅ Chat reset. All history deleted.\n"

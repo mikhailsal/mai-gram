@@ -104,7 +104,6 @@ async def test_rejected_edit_is_undone_and_the_request_repeated(session: Context
 
 async def test_failure_after_visible_text_is_not_repeated(session: ContextSession) -> None:
     error = LLMProviderError("bad", status_code=400)
-    session.state.edited_pending = True
     provider = _Provider([StreamChunk(content="part"), error])
     with pytest.raises(LLMProviderError):
         await _run(provider, session, lambda: None)
@@ -117,3 +116,30 @@ async def test_last_request_has_no_tools(session: ContextSession) -> None:
     assert provider.tools == [True, True, False]
     saved = parse_items(session.paths.read_transcript())
     assert [item["role"] for item in saved].count("tool") == 2
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+async def test_edit_counts_as_accepted_once_the_answer_starts(
+    session: ContextSession, stopped: bool
+) -> None:
+    def edit() -> None:
+        session.paths.transcript.write_bytes(dump_items([{"role": "user", "content": "short"}]))
+
+    manager = MCPManager()
+    manager.register_server("context", _Tool(edit))
+    outage = LLMProviderError("connection lost")
+    provider = _Provider(_call(), [StreamChunk(content="part"), outage])
+    stream = run_with_context_session(provider, manager, session)  # type: ignore[arg-type]
+    if stopped:
+        while (await anext(stream)).content != "part":
+            pass
+        await stream.aclose()  # type: ignore[attr-defined]
+    else:
+        with pytest.raises(LLMProviderError):
+            [chunk async for chunk in stream]
+
+    following = ContextSession(session.paths, system_prompt="system")
+    following.begin([HistoryRow("u1", {"role": "user", "content": "question"})])
+    assert following.items[0]["content"] == "short"
+    following.recover(LLMProviderError("bad", status_code=400))
+    assert following.items[0]["content"] == "short"

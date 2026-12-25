@@ -2,12 +2,19 @@
 
 from __future__ import annotations
 
+import errno
 import os
 from typing import TYPE_CHECKING
 
 import pytest
 
-from mai_gram.context.files import ContextPaths, dump_items, parse_items
+from mai_gram.context.files import (
+    ContextPaths,
+    copy_regular_files,
+    dump_items,
+    parse_items,
+    remove_tree,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -99,3 +106,40 @@ def test_items_round_trip_and_a_bare_list_is_accepted() -> None:
     items = [{"role": "user", "content": "привет"}]
     assert parse_items(dump_items(items)) == items
     assert parse_items(b'[{"role": "user", "content": "x"}]') == [{"role": "user", "content": "x"}]
+
+
+def _nest(root: Path, name: str, depth: int) -> None:
+    """Create a chain of directories, longer than any path the system accepts."""
+    directory = os.open(root, os.O_RDONLY)
+    for _ in range(depth):
+        os.mkdir(name, dir_fd=directory)
+        child = os.open(name, os.O_RDONLY, dir_fd=directory)
+        os.close(directory)
+        directory = child
+    os.close(directory)
+
+
+def test_endless_directories_are_skipped_and_removed(paths: ContextPaths, tmp_path: Path) -> None:
+    _nest(paths.context, "directory", 1200)
+    (paths.context / "notes.md").write_text("notes")
+    target = tmp_path / "copy"
+
+    (skipped,) = copy_regular_files(paths.context, target)
+    assert "everything in" in skipped
+    assert [path.name for path in target.iterdir()] == ["notes.md"]
+    remove_tree(paths.context)
+    assert not paths.context.exists()
+
+
+@pytest.mark.parametrize("code", [errno.ENOSPC, errno.EDQUOT, errno.EIO])
+def test_failure_to_write_a_copy_is_not_hidden(
+    paths: ContextPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int
+) -> None:
+    (paths.context / "notes.md").write_text("notes")
+
+    def fail(*_: object) -> int:
+        raise OSError(code, os.strerror(code))
+
+    monkeypatch.setattr("pathlib.Path.write_bytes", fail)
+    with pytest.raises(OSError):
+        copy_regular_files(paths.context, tmp_path / "copy")

@@ -149,6 +149,7 @@ class TestFormatFunctions:
         sent = [call.args[0] for call in messenger.send_message.call_args_list]
         assert any("Answer" in message.text for message in sent)
         assert all(message.keyboard is None for message in sent)
+        assert not any("Cut" in message.text for message in sent)
 
 
 class TestSendWithRetry:

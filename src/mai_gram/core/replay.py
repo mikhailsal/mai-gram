@@ -278,9 +278,9 @@ def _find_last_assistant_id(messages: list[Message]) -> int | None:
     return None
 
 
-def _build_replay_summary(sent_count: int, *, last_assistant_id: int | None) -> str:
+def _build_replay_summary(sent_count: int, *, offer_cut: bool) -> str:
     summary_parts = [f"\u2705 Import complete! {sent_count} messages replayed."]
-    if last_assistant_id is not None:
+    if offer_cut:
         summary_parts.append(
             'Use the "\u2702 Cut this & above" button on any AI message to trim history.'
         )
@@ -293,12 +293,12 @@ async def _send_replay_summary(
     tg_chat_id: str,
     *,
     sent_count: int,
-    last_assistant_id: int | None,
+    offer_cut: bool,
 ) -> None:
     await _send_with_retry(
         messenger,
         OutgoingMessage(
-            text=_build_replay_summary(sent_count, last_assistant_id=last_assistant_id),
+            text=_build_replay_summary(sent_count, offer_cut=offer_cut),
             chat_id=tg_chat_id,
         ),
     )
@@ -473,7 +473,7 @@ async def replay_imported_messages(
         messenger,
         tg_chat_id,
         sent_count=sent_count,
-        last_assistant_id=_find_last_assistant_id(messages),
+        offer_cut=can_cut and _find_last_assistant_id(messages) is not None,
     )
 
     return sent_count

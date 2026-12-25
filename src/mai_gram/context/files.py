@@ -6,11 +6,10 @@ there, reads regular files only, and keeps its own records in ``context-state/``
 
 from __future__ import annotations
 
-import contextlib
+import errno
 import hashlib
 import json
 import os
-import shutil
 import stat
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -28,6 +27,8 @@ TRANSCRIPT_PATH = f"{SANDBOX_CONTEXT}/{TRANSCRIPT_NAME}"
 MAX_TRANSCRIPT_BYTES = 32 * 1024 * 1024
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
 _MAX_COPIED_BYTES = 256 * 1024 * 1024
+# Archiving recurses into directories, and the model can nest them without limit.
+_MAX_COPIED_DEPTH = 50
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,8 +78,7 @@ class ContextPaths:
         temporary = self.state / f".tmp-{uuid4().hex}"
         temporary.write_bytes(data)
         if target.is_dir() and not target.is_symlink():
-            unlock_directories(target)
-            shutil.rmtree(target)
+            remove_tree(target)
         temporary.replace(target)
 
     def read_transcript(self) -> bytes:
@@ -99,18 +99,29 @@ class ContextPaths:
         return f"{SANDBOX_IMAGES}/{name}"
 
 
-def unlock_directories(root: Path) -> None:
-    """Undo ``chmod`` below *root*, so that a directory the model locked can be removed."""
-    if not root.is_dir() or root.is_symlink():
-        return
-    root.chmod(0o700)
-    for directory, names, _ in os.walk(root):
-        for name in names:
-            child = Path(directory) / name
-            # A path can be too long for the system; such a directory is left as it is.
-            with contextlib.suppress(OSError):
-                if not child.is_symlink():
-                    child.chmod(0o700)
+def remove_tree(root: Path) -> None:
+    """Delete a directory the model may have locked or nested without limit.
+
+    ``shutil.rmtree`` fails on both: it recurses, and a deep path is too long for the system.
+    Here every subdirectory is first moved up into *root*.
+    """
+    pending = [root]
+    while pending:
+        directory = pending.pop()
+        directory.chmod(0o700)
+        with os.scandir(directory) as entries:
+            children = list(entries)
+        for child in children:
+            path = Path(child.path)
+            if child.is_dir(follow_symlinks=False):
+                # A directory can be moved only while it is writable.
+                path.chmod(0o700)
+                pending.append(path.rename(root / f".del-{uuid4().hex}"))
+            else:
+                path.unlink()
+        if directory != root:
+            directory.rmdir()
+    root.rmdir()
 
 
 def read_regular(root: Path, relative: str, limit: int) -> bytes:
@@ -138,24 +149,54 @@ def read_regular(root: Path, relative: str, limit: int) -> bytes:
 
 
 def copy_regular_files(source: Path, target: Path) -> list[str]:
-    """Copy the regular files below *source* without following links; return what was left out."""
+    """Copy the regular files below *source* without following links; return what was left out.
+
+    A file that cannot be read or named is left out. A failure to write, such as a full disk,
+    is raised: the caller must not take what was copied until then for a backup.
+    """
     skipped: list[str] = []
     copied = 0
-    unlock_directories(source)
-    for directory, _, names in os.walk(source):
-        for name in names:
-            relative = (Path(directory) / name).relative_to(source)
+    pending = [source] if source.is_dir() else []
+    while pending:
+        directory = pending.pop()
+        try:
+            directory.chmod(0o700)
+            with os.scandir(directory) as entries:
+                children = sorted(entries, key=lambda entry: entry.name)
+        except OSError:
+            skipped.append(repr(str(directory.relative_to(source))))
+            continue
+        for child in children:
+            relative = Path(child.path).relative_to(source)
+            if child.is_dir(follow_symlinks=False):
+                if len(relative.parts) < _MAX_COPIED_DEPTH:
+                    pending.append(source / relative)
+                else:
+                    skipped.append(f"everything in {str(relative)!r}")
+                continue
             try:
                 str(relative).encode("utf-8")
                 data = read_regular(source, str(relative), MAX_TRANSCRIPT_BYTES)
-                copied += len(data)
-                if copied > _MAX_COPIED_BYTES:
-                    return [*skipped, f"everything after {str(relative)!r}"]
-                (target / relative).parent.mkdir(parents=True, exist_ok=True)
-                (target / relative).write_bytes(data)
             except (OSError, ValueError):
                 skipped.append(repr(str(relative)))
+                continue
+            copied += len(data)
+            if copied > _MAX_COPIED_BYTES:
+                return [*skipped, f"everything after {str(relative)!r}"]
+            if not _write_copy(target / relative, data):
+                skipped.append(repr(str(relative)))
     return skipped
+
+
+def _write_copy(target: Path, data: bytes) -> bool:
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+    except OSError as exc:
+        if exc.errno != errno.ENAMETOOLONG:
+            raise
+        return False
+    return True
 
 
 def dump_items(items: list[Item]) -> bytes:

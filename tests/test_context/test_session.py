@@ -303,20 +303,10 @@ def test_accepted_edit_survives_a_turn_without_an_answer(paths: ContextPaths) ->
     assert following.items == before
 
 
-def test_overflow_does_not_undo_an_edit_that_made_room(paths: ContextPaths) -> None:
-    session = _open(paths, _row("u1", "long " * 2000), _row("u2", "question"))
-    session.accept(None, None)
-    _edit(paths, [_user("summary"), _user("question")])
-    session.complete_tool_turn(_tool_turn())
-    session.recover(LLMContextLengthError("too long"))
-    assert "long " * 2000 not in _texts(session.items)
-    assert "question" in _texts(session.items)
-
-
 def test_regeneration_context_survives_many_turns(
     paths: ContextPaths, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("mai_gram.context.session._KEPT_CHECKPOINTS", 10)
+    monkeypatch.setattr("mai_gram.context.records._KEPT_RECORDS", 10)
     rows: list[HistoryRow] = []
     contexts = []
     for index in range(12):
@@ -331,7 +321,7 @@ def test_regeneration_context_survives_many_turns(
         rows.append(_row(f"a{index}", "answer", "assistant"))
 
     assert len(list(paths.checkpoints.iterdir())) == 10
-    history, context = contexts[4]
+    history, context = contexts[7]  # an answer with tool calls takes two records
     assert _texts(_open(paths, *history).items) == context
     forgotten = _open(paths, *contexts[0][0])
     assert "rebuilt from the full chat history" in forgotten.items[-1]["content"]
