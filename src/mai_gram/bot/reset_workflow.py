@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Protocol
 
 from sqlalchemy import func, select
 
-from mai_gram.context.files import TRANSCRIPT_NAME, ContextPaths, unlock_directories
+from mai_gram.context.files import ContextPaths, copy_regular_files, unlock_directories
 from mai_gram.db.database import get_session
 from mai_gram.db.models import Chat, Message
 from mai_gram.messenger.base import IncomingMessage, OutgoingMessage
@@ -129,7 +129,7 @@ class ResetWorkflow:
                 wiki_dir = data_dir / chat_id / "wiki"
                 if wiki_dir.exists():
                     shutil.copytree(wiki_dir, staging / "wiki")
-                self._backup_transcript(chat_id, staging)
+                self._backup_context(chat_id, staging)
 
                 archive_path = shutil.make_archive(
                     str(backups_dir / archive_name), "zip", tmp_dir, archive_name
@@ -145,15 +145,13 @@ class ResetWorkflow:
             logger.exception("Failed to create reset backup for chat %s", chat_id)
             return None
 
-    def _backup_transcript(self, chat_id: str, staging: Path) -> None:
+    def _backup_context(self, chat_id: str, staging: Path) -> None:
         """Copy a self-managed context, which the model may have turned into anything."""
         paths = ContextPaths.for_chat(self._memory_data_dir, chat_id)
-        try:
-            (staging / TRANSCRIPT_NAME).write_bytes(paths.read_transcript())
-        except FileNotFoundError:
-            return
-        except (OSError, ValueError) as exc:
-            logger.warning("Transcript of chat %s is not in the backup: %s", chat_id, exc)
+        for source, name in ((paths.context, "context"), (paths.images, "images")):
+            skipped = copy_regular_files(source, staging / name)
+            if skipped:
+                logger.warning("Not in the backup of chat %s: %s", chat_id, ", ".join(skipped[:20]))
 
     async def execute_reset(self, message: IncomingMessage, chat_id: str) -> None:
         """Create a backup and then delete the chat and its artifacts."""

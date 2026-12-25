@@ -67,8 +67,14 @@ COMPOSE_FILE=docker-compose.yml:docker-compose.sandbox.yml
 
 The extra file turns off Docker's seccomp and AppArmor filters for this
 container, which weakens its isolation from the host. The model's commands stay
-inside bubblewrap. If the log still reports that bubblewrap cannot create a
-sandbox, the host itself restricts user namespaces, for example through
+inside bubblewrap. They have no `/proc` there, so `<(...)` and `/dev/stdin` do
+not work in the model's shell.
+
+The file also limits the container to 512 processes. It sets no memory limit; add
+`mem_limit` if people you do not trust use such a bot.
+
+If the log still reports that bubblewrap cannot create a sandbox, the host itself
+restricts user namespaces, for example through
 `kernel.apparmor_restrict_unprivileged_userns` on Ubuntu 24.04 or the
 configuration of an outer LXD container.
 

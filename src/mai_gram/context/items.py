@@ -95,6 +95,26 @@ def weight(items: list[Item]) -> int:
     return text + images * _IMAGE_WEIGHT
 
 
+def without_images(items: list[Item], reason: str) -> list[Item]:
+    """Replace every image with its path and the reason why it is not shown."""
+
+    def replace(part: Any) -> Any:
+        if not is_image_part(part):
+            return part
+        image = part.get("image_url")
+        reference = image.get("url") if isinstance(image, dict) else image
+        path = reference if isinstance(reference, str) and len(reference) < 300 else "(inline)"
+        # The prefix must not come first: it would hide that a person sent this message.
+        return _text_part(f"Image {path} {HARNESS_PREFIX} removed, the API refused it: {reason}")
+
+    return [
+        {**item, "content": [replace(part) for part in item["content"]]}
+        if isinstance(item.get("content"), list)
+        else item
+        for item in items
+    ]
+
+
 def _tool_call_ids(item: Item) -> list[str]:
     calls = item.get("tool_calls")
     if not isinstance(calls, list):

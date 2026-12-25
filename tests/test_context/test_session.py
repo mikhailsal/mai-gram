@@ -2,17 +2,18 @@
 
 from __future__ import annotations
 
-import json
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
 from mai_gram.context.files import ContextPaths, dump_items, parse_items
+from mai_gram.context.items import last_user_index
 from mai_gram.context.session import ContextSession, HistoryRow
 from mai_gram.llm.provider import (
     ChatMessage,
     LLMContextLengthError,
     LLMError,
+    LLMModelNotFoundError,
     LLMProviderError,
     MessageRole,
     TokenUsage,
@@ -158,6 +159,8 @@ def test_rejected_edit_is_rolled_back_with_the_error(paths: ContextPaths) -> Non
     error = LLMProviderError("tool result without a call", status_code=400)
     assert session.recover(error) is True
     assert session.items[: len(accepted)] == accepted
+    # The edit is undone, not the call that has already run.
+    assert _texts(session.items)[len(accepted) : -1] == ["", "done"]
     assert "Error: tool result without a call" in session.items[-1]["content"]
     assert session.recover(error) is False
 
@@ -254,8 +257,94 @@ def test_damaged_records_fall_back_to_the_history(paths: ContextPaths, state: st
     assert _texts(_open(paths, _row("u1", "one")).items) == ["one"]
 
 
-def test_only_recent_checkpoints_are_kept(paths: ContextPaths) -> None:
-    for index in range(25):
-        _open(paths, _row(f"u{index}", "x"))
-    assert len(list(paths.checkpoints.iterdir())) == 20
-    assert json.loads((paths.state / "state.json").read_text())["tail_ref"] == "u24"
+def test_regeneration_context_survives_many_turns(
+    paths: ContextPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("mai_gram.context.session._KEPT_CHECKPOINTS", 10)
+    rows: list[HistoryRow] = []
+    contexts = []
+    for index in range(12):
+        rows.append(_row(f"u{index}", f"question {index}"))
+        session = _open(paths, *rows)
+        for step in range(3):
+            session.note_persisted(f"t{index}-{step}")
+            session.complete_tool_turn(_tool_turn(f"{index}-{step}"))
+        rows += [_row(f"t{index}-{step}", "stored", "assistant") for step in range(3)]
+        contexts.append((list(rows), _texts(session.items)))
+        session.finish("answer", None, f"a{index}")
+        rows.append(_row(f"a{index}", "answer", "assistant"))
+
+    assert len(list(paths.checkpoints.iterdir())) == 10
+    history, context = contexts[4]
+    assert _texts(_open(paths, *history).items) == context
+    forgotten = _open(paths, *contexts[0][0])
+    assert "rebuilt from the full chat history" in forgotten.items[-1]["content"]
+
+
+def test_refused_image_does_not_block_the_chat(paths: ContextPaths) -> None:
+    paths.prepare()
+    image = paths.add_image(b"\xff\xd8\xff photo")
+    photo = {"type": "image_url", "image_url": {"url": image}}
+    row = HistoryRow("u1", {"role": "user", "content": [{"type": "text", "text": ""}, photo]})
+    error = LLMModelNotFoundError("Model not found: No endpoints found that support image input")
+
+    failed = _open(paths, row)
+    assert failed.recover(error) is True
+    assert failed.recover(error) is False
+    assert _file(paths) == [row.item]  # nothing is given up for a request that failed anyway
+
+    session = _open(paths, row)
+    assert session.recover(error) is True
+    session.accept(None, None)
+    (item,) = _file(paths)
+    assert image in item["content"][1]["text"]
+    assert "support image input" in item["content"][1]["text"]
+    assert last_user_index([_user("before"), item, _user("[harness] note")]) == 1
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        LLMProviderError("Payload too large", status_code=413),
+        LLMProviderError("prompt is too long: 9 tokens > 5 maximum", status_code=400),
+    ],
+)
+def test_overflow_is_recognized_and_saved_once_accepted(
+    paths: ContextPaths, error: LLMError
+) -> None:
+    rows = [_row(f"r{index}", "x" * 400) for index in range(8)]
+    session = _open(paths, *rows)
+    assert session.recover(error) is True
+    assert len(_file(paths)) == 8
+    session.accept(None, None)
+    assert "were removed" in _file(paths)[0]["content"]
+
+
+def test_short_chat_is_not_trimmed_after_a_long_answer(paths: ContextPaths) -> None:
+    session = _open(paths, _row("u1", "hi"), window=128_000)
+    # Most of these tokens are the system prompt and the tools, not the transcript.
+    session.accept(TokenUsage(1500, 1500, 3000), None)
+    session.finish("a" * 6000, None, "a1")
+    rows = [_row("u1", "hi"), _row("a1", "a" * 6000, "assistant"), _row("u2", "more")]
+    assert _open(paths, *rows, window=128_000).items[0] == _user("hi")
+
+
+def test_measured_request_near_the_window_is_trimmed(paths: ContextPaths) -> None:
+    rows = [_row(f"r{index}", "x" * 400) for index in range(10)]
+    session = _open(paths, *rows, window=5000)
+    session.accept(TokenUsage(4900, 10, 4910), None)
+    session.finish("a" * 1200, None, "a1")
+    assert "were removed" in session.items[0]["content"]
+    assert session.items[-2]["content"] == "a" * 1200
+
+
+def test_rollback_keeps_an_earlier_accepted_edit(paths: ContextPaths) -> None:
+    session = _open(paths, _row("u1", "long"))
+    for text in ("accepted", "rejected"):
+        session.accept(None, None)
+        _edit(paths, [_user(text)])
+        session.complete_tool_turn(_tool_turn(text))
+    assert session.recover(LLMProviderError("bad", status_code=400)) is True
+    texts = _texts(session.items)
+    assert texts[:3] == ["accepted", "", "done"]
+    assert texts[-3:-1] == ["", "done"]

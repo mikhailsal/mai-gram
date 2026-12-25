@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import os
 import time
 import zipfile
 from typing import TYPE_CHECKING, Any
@@ -13,6 +15,7 @@ from sqlalchemy import select
 from mai_gram.bot import context_setup
 from mai_gram.bot.import_workflow import ImportSession, ImportState, ImportWorkflow
 from mai_gram.bot.reset_workflow import ResetWorkflow
+from mai_gram.bot.setup_finalizer import handle_guest_start
 from mai_gram.bot.setup_workflow import SetupSession, SetupState, SetupWorkflow
 from mai_gram.config_loaders import BotConfig, BotsConfigLoader
 from mai_gram.context.files import ContextPaths
@@ -120,6 +123,37 @@ async def test_ask_waits_for_the_answer(
     assert chat.self_managed_context is (choice == "on")
     assert ("managed by the model" in _sent(messenger)[-1]) is (choice == "on")
     assert not workflow.is_in_setup("test-user")
+
+
+@pytest.mark.parametrize(
+    ("mode", "missing", "enabled"),
+    [("off", None, False), ("ask", None, False), ("on", None, True), ("on", "no bwrap", False)],
+)
+async def test_guest_chat_follows_the_bot_mode(
+    messenger: MagicMock,
+    settings: MagicMock,
+    problem: AsyncMock,
+    database: AsyncSession,
+    mode: str,
+    missing: str | None,
+    enabled: bool,
+) -> None:
+    problem.return_value = missing
+    settings.get_available_prompts.return_value = {"default": "Be brief."}
+    await handle_guest_start(
+        messenger,
+        _message(),
+        chat=None,
+        chat_id="test-user@guest-bot",
+        bot_config=_bot(mode),
+        settings=settings,
+        allowed_models=["openrouter/free"],
+        allowed_prompts={"default": "Be brief."},
+        session_factory=lambda: contextlib.nullcontext(database),
+    )
+    chat = await _created(database)
+    assert chat is not None
+    assert chat.self_managed_context is enabled
 
 
 @pytest.mark.parametrize(
@@ -231,8 +265,10 @@ async def test_reset_backs_up_the_transcript_and_deletes_locked_directories(
     paths = ContextPaths.for_chat(tmp_path, "test-chat")
     paths.prepare()
     paths.write(paths.transcript, b'{"items": []}')
+    image = paths.add_image(b"photo").rpartition("/")[2]
     locked = paths.context / "locked"
     (locked / "inner").mkdir(parents=True)
+    (locked / "inner" / "notes.md").write_text("notes")
     locked.chmod(0)
 
     with patch("mai_gram.bot.reset_workflow.get_session") as factory:
@@ -243,8 +279,10 @@ async def test_reset_backs_up_the_transcript_and_deletes_locked_directories(
     assert not paths.root.exists()
     (archive,) = (tmp_path / "backups").iterdir()
     with zipfile.ZipFile(archive) as backup:
-        (name,) = [name for name in backup.namelist() if name.endswith("transcript.json")]
-        assert backup.read(name) == b'{"items": []}'
+        contents = {name.partition("/")[2]: backup.read(name) for name in backup.namelist()}
+    assert contents["context/transcript.json"] == b'{"items": []}'
+    assert contents["context/locked/inner/notes.md"] == b"notes"
+    assert contents[f"images/{image}"] == b"photo"
 
 
 async def test_backup_does_not_follow_a_link_the_model_made(
@@ -254,8 +292,11 @@ async def test_backup_does_not_follow_a_link_the_model_made(
     paths = ContextPaths.for_chat(tmp_path, "test-chat")
     paths.prepare()
     paths.transcript.symlink_to(tmp_path / "secret")
+    (paths.context / "outside").symlink_to(tmp_path)
+    (paths.context / os.fsdecode(b"\xff")).write_text("a name no archive can hold")
+    os.mkfifo(paths.context / "pipe")
 
     archive = await reset.create_reset_backup("test-chat")
     assert archive is not None
     with zipfile.ZipFile(archive) as backup:
-        assert not any(name.endswith("transcript.json") for name in backup.namelist())
+        assert not any("/context/" in name for name in backup.namelist())

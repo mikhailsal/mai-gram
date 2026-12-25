@@ -87,6 +87,13 @@ async def test_long_output_keeps_both_ends_and_a_readable_file(paths: ContextPat
 
 
 @needs_bubblewrap
+async def test_process_count_is_limited(paths: ContextPaths) -> None:
+    fork_many = "for i in $(seq 200); do (exec sleep 2) & done; echo all-started"
+    output = await run_bash(paths, fork_many, 2, "out.txt")
+    assert "Resource temporarily unavailable" in output
+    assert "all-started" not in output
+
+
 async def test_file_size_is_limited(paths: ContextPaths) -> None:
     await run_bash(paths, "head -c 40000000 /dev/zero > big", 20, "out.txt")
     assert (paths.context / "big").stat().st_size == 32 * 1024 * 1024
@@ -129,3 +136,22 @@ async def test_tool_checks_its_arguments(
             await server.call_tool("bash", arguments)
     with pytest.raises(ValueError):
         await server.call_tool("python", {"command": "ls"})
+
+
+async def test_commands_of_one_answer_share_their_time(
+    paths: ContextPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = [0.0]
+
+    async def run(_paths: ContextPaths, _command: str, timeout_s: int, _name: str) -> str:
+        clock[0] += timeout_s
+        return f"killed after {timeout_s}"
+
+    monkeypatch.setattr("mai_gram.context.bash_server.run_bash", run)
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    server = BashMCPServer(ContextSession(paths, system_prompt=""))
+    arguments = {"command": "sleep 999", "timeout_s": 200}
+    assert await server.call_tool("bash", arguments) == "killed after 200"
+    assert await server.call_tool("bash", arguments) == "killed after 100"
+    with pytest.raises(ValueError, match="used their 300 seconds"):
+        await server.call_tool("bash", arguments)

@@ -26,8 +26,9 @@ MAX_TIMEOUT = 300
 MAX_OUTPUT_CHARS = 40_000
 _KEPT_OUTPUTS = 20
 _PROBE_TIMEOUT = 10
-# Per file and per process: 32 MB (in 1024-byte blocks) and 1 GB (in KB).
-_LIMITS = 'ulimit -c 0 -f 32768 -v 1048576; exec bash -lc "$1"'
+# 32 MB per file (in 1024-byte blocks), 1 GB per process (in KB), 128 processes.
+# Linux 5.14+ counts the processes per sandbox. It does not limit a bot that runs as root.
+_LIMITS = 'ulimit -c 0 -f 32768 -v 1048576 -u 128; exec bash -lc "$1"'
 _ENVIRONMENT = {
     "PATH": "/usr/local/bin:/usr/bin:/bin",
     "HOME": SANDBOX_CONTEXT,
@@ -69,7 +70,7 @@ async def ensure_sandbox() -> list[str]:
             "bwrap",
             *_isolation_args(),
             *proc_args,
-            "true",
+            *("bash", "-c", _LIMITS, "bash", "true | true"),
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.PIPE,

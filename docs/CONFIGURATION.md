@@ -88,19 +88,31 @@ How it works:
   so the model can still find deleted messages with its search tools.
 - If the context outgrows `max_context_tokens`, the bot drops the oldest items
   and leaves a note. This is a last resort; the model is expected to act first.
-- **Regenerate** starts from the context the answer had. **Cut** is off
-  in these chats: only the model decides what leaves its context.
+  With `max_context_tokens = 0` there is no such limit, and an untidy context can
+  grow, and cost more per request, until the provider rejects it.
+- **Regenerate** starts from the context the answer had. The bot keeps this
+  context for about the last 50 answers. For an older answer it falls back to an
+  earlier stored context or to the full history. **Cut** is off in these chats:
+  only the model decides what leaves its context.
+- If the provider refuses an image, for example because the model takes only
+  text, the bot replaces the images with their file paths and repeats the
+  request. The files stay in `/images`.
+- `/reset` puts the model's files and the user's images into its backup, up to
+  256 MB of each.
 - `TOOL_MAX_ITERATIONS` (default 5) limits the tool calls per message. Raise it
   if the model needs more steps to tidy up.
 
 The shell runs in [bubblewrap](https://github.com/containers/bubblewrap)
 (`apt install bubblewrap`). It has no network, cannot see the bot's files,
-environment or other chats, and can write only to `/context`. A command may run
-for up to 300 seconds, and one file may take up to 32 MB. The total size of
-`/context` is not limited. If the sandbox does not work on the host, new chats
-get the ordinary context, the log says why, and existing self-managed chats
-report a failed `bash` call instead of running it unprotected. Docker needs an
-extra setting, see [deploy.md](deploy.md#self-managed-context-in-docker).
+environment or other chats, and can write only to `/context`. All commands of one
+answer share 300 seconds. A command may start up to 128 processes, and one file
+may take up to 32 MB. The total size of `/context` and the total memory are not
+limited, so let strangers use such a bot only on a host where that is acceptable.
+
+If the sandbox does not work on the host, new chats get the ordinary context, the
+log says why, and existing self-managed chats report a failed `bash` call instead
+of running it unprotected. Docker needs an extra setting, see
+[deploy.md](deploy.md#self-managed-context-in-docker).
 
 ## Data Directory Layout
 

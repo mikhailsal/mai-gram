@@ -26,6 +26,7 @@ TRANSCRIPT_PATH = f"{SANDBOX_CONTEXT}/{TRANSCRIPT_NAME}"
 
 MAX_TRANSCRIPT_BYTES = 32 * 1024 * 1024
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
+_MAX_COPIED_BYTES = 256 * 1024 * 1024
 
 
 @dataclass(frozen=True, slots=True)
@@ -131,6 +132,28 @@ def read_regular(root: Path, relative: str, limit: int) -> bytes:
         if info.st_size > limit:
             raise ValueError(f"the file is larger than {limit // (1024 * 1024)} MB")
         return handle.read(limit)
+
+
+def copy_regular_files(source: Path, target: Path) -> list[str]:
+    """Copy the regular files below *source* without following links; return what was left out."""
+    skipped: list[str] = []
+    copied = 0
+    unlock_directories(source)
+    for directory, _, names in os.walk(source):
+        for name in names:
+            relative = (Path(directory) / name).relative_to(source)
+            try:
+                str(relative).encode("utf-8")
+                data = read_regular(source, str(relative), MAX_TRANSCRIPT_BYTES)
+            except (OSError, ValueError):
+                skipped.append(repr(str(relative)))
+                continue
+            copied += len(data)
+            if copied > _MAX_COPIED_BYTES:
+                return [*skipped, f"everything after {str(relative)!r}"]
+            (target / relative).parent.mkdir(parents=True, exist_ok=True)
+            (target / relative).write_bytes(data)
+    return skipped
 
 
 def dump_items(items: list[Item]) -> bytes:
