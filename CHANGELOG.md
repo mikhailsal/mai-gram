@@ -22,6 +22,7 @@ All notable changes to mai-gram are documented here.
 
 ### Fixed
 
+- Give local checks the same result as CI. Ruff and mypy are pinned and run from the project environment, and offline tests ignore the local `.env` and `config/bots.toml`.
 - Keep Cut and Regenerate usable on older Telegram messages. Opening a legacy action shows the selected turn before changing history.
 - Keep streaming previews readable across Markdown and response templates, including skipped duplicate Telegram edits.
 - Report the installed package version through `mai_gram.__version__`.

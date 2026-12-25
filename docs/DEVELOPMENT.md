@@ -6,7 +6,7 @@
 make install-dev
 ```
 
-This installs the development dependencies and the Git pre-commit hook.
+This installs the development dependencies and the Git pre-commit hook. It uses `.venv` when the checkout has one and `python3` otherwise.
 
 ## Project Structure
 
@@ -272,13 +272,17 @@ def test_something_that_needs_real_api(shared_functional_cli, requires_openroute
 ## Linting & Formatting
 
 ```bash
-ruff check .               # Lint
-ruff format .              # Format
-mypy src/mai_gram          # Type check
+make lint                  # Lint
+make format                # Format
+make typecheck             # Type check
 python scripts/check_code_limits.py  # Report-only size audit
 make check                 # All four at once
 make fix                   # Auto-fix lint + reformat
 ```
+
+`pyproject.toml` pins Ruff and mypy, so local checks and CI give the same result. `make` runs them from `.venv` when it exists, then from the main checkout's `.venv` in a linked worktree, then from `python3`. If a check reports a missing module or a different Ruff version, run `make install-dev`.
+
+Update the pins in a separate pull request. Change both Ruff entries, the `dev` extra and `required-version`, to the same version. Then run `make install-dev`, fix what the new versions report, and let CI confirm it.
 
 ## CI and local checks
 
